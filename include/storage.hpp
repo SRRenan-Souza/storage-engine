@@ -1,25 +1,36 @@
-#ifndef STORAGE_HPP
-#define STORAGE_HPP
+#pragma once
 
-#include <filesystem>
+#include <cstdint>
+#include <expected>
+#include <string>
+#include <vector>
 
-typedef struct IDX{
-    uint64_t key = 0;
-    uint32_t offset = 0;
-} IDX;
+#include "memory.hpp"
+#include "pagination.hpp"
+#include "errors.hpp"
 
-typedef struct REG{
-    uint64_t key = 0;
-    uint64_t size = 0;
-    std::string& value;
-} REG;
+class Storage {
+private:
+    static constexpr uint64_t INTERVAL = 511;
+    
+    Memory& memory;
 
-void put(uint64_t key, const std::string& value);
-void get(uint64_t key);
-void del(uint64_t key);
-void scan(uint64_t start, uint64_t end);
+    std::expected<uint64_t, StorageError>
+    find_page(uint64_t key);
 
-REG create_reg();
-IDX create_idx();
+public:
 
-#endif
+    explicit Storage(Memory& memory);
+
+    std::expected<void, StorageError>
+    put(uint64_t key, const std::string& value);
+
+    std::expected<Record, StorageError>
+    get(uint64_t key);
+
+    std::expected<void, StorageError>
+    remove(uint64_t key);
+
+    std::expected<std::vector<Record>, StorageError>
+    scan(uint64_t start_key, uint64_t end_key);
+};
