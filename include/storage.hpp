@@ -1,36 +1,40 @@
 #pragma once
 
-#include <cstdint>
-#include <expected>
 #include <string>
-#include <vector>
-
+#include <filesystem>
 #include "memory.hpp"
-#include "pagination.hpp"
-#include "errors.hpp"
 
-class Storage {
+/*
+ * Motor de Armazenamento (Storage Engine)
+ * Entidade central de execução do banco de dados.
+ * 
+ * - Recebe comandos diretos da interface de execução no programa principal
+ *   e orquestra as operações solicitadas (leitura, escrita, busca e manutenção).
+ * 
+ * - Opera em conjunto com a memória interna (buffer pool, páginas e índices
+ *   carregados e estruturas auxiliares) para mediar o acesso, validação e 
+ *   persistência dos registros em disco.
+ * 
+ */
+class Storage{
 private:
-    static constexpr uint64_t INTERVAL = 511;
-    
-    Memory& memory;
-
-    std::expected<uint64_t, StorageError>
-    find_page(uint64_t key);
+    Memory memory;
 
 public:
+    explicit Storage(const std::filesystem::path& directory);
 
-    explicit Storage(Memory& memory);
+    std::expected<void, StorageError> initialize();
 
-    std::expected<void, StorageError>
-    put(uint64_t key, const std::string& value);
-
+    // [Interface]: Operações fornecidas ao programa principal.
     std::expected<Record, StorageError>
     get(uint64_t key);
 
     std::expected<void, StorageError>
-    remove(uint64_t key);
+    put(uint64_t key, const std::string& value);
 
-    std::expected<std::vector<Record>, StorageError>
-    scan(uint64_t start_key, uint64_t end_key);
+    std::expected<void, StorageError>
+    remove(uint64_t key);
+    
+    std::expected<void, StorageError>
+    close();
 };

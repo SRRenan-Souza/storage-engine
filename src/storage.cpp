@@ -1,104 +1,133 @@
 #include "storage.hpp"
+#include <utility>
 
-Storage::Storage(Memory& memory): memory(memory) {}
+/*
+ *  Construtor
+ *  Inicializa o gerenciador de memória com o diretório de dados.
+ */
+Storage::Storage(const std::filesystem::path& directory)
+    : memory(directory){}
 
-std::expected<uint64_t, StorageError> Storage::find_page(uint64_t key) {
 
-    uint64_t index_id = key / INTERVAL;
-
-    auto frame = memory.get(FrameType::INDEX, index_id);
-
-    if (!frame)
-        return std::unexpected(StorageError::MEMORY_ERROR);
-
-    auto page_id = frame.value()->index().find(key);
-
-    if (!page_id)
-        return std::unexpected(StorageError::INDEX_ERROR);
-
-    return page_id.value();
+/*
+ *  Inicialização
+ *  Delega a inicialização dos recursos ao Memory.
+ */
+std::expected<void, StorageError>
+Storage::initialize(){
+    return memory.initialize();
 }
 
 
-std::expected<Record, StorageError> Storage::get(uint64_t key) {
+/*
+ *  Leitura
+ *  Localiza a página e solicita o registro pela chave.
+ */
+std::expected<Record, StorageError>
+Storage::get(uint64_t key){
+    auto page_result = memory.find_page(key);
 
-    auto page_id = find_page(key);
+    if (!page_result)
+        return std::unexpected(page_result.error());
 
-    if (!page_id)
-        return std::unexpected(page_id.error());
+    Page& page = **page_result;
 
-    auto frame = memory.get(FrameType::PAGE, page_id.value());
-
-    if (!frame)
-        return std::unexpected(StorageError::MEMORY_ERROR);
-
-    auto& page = frame.value()->page();
-
-    auto slot = page.find(key);
-
-    if (!slot)
-        return std::unexpected(StorageError::KEY_NOT_FOUND);
-
-    Record record;
-
-    if (!page.read(slot.value(), record))
-        return std::unexpected(StorageError::PAGE_ERROR);
-
-    return record;
+    return page.get_record(key);
 }
 
 
-std::expected<void, StorageError>Storage::put(uint64_t key, const std::string& value) {
-    auto page_id = find_page(key);
+/*
+ *  Inserção
+ *  Localiza a página e solicita a inserção do registro.
+ */
+std::expected<void, StorageError>
+Storage::put(uint64_t key, const std::string& value){
+    auto page_result = memory.find_page(key);
 
-    if (!page_id)
-        return std::unexpected(page_id.error());
+    if (page_result){
+        Page& page = **page_result;
+        Record record{key, value};
 
-    auto frame = memory.get(FrameType::PAGE, page_id.value());
+        if (auto result = page.insert_record(record); !result)
+            return result;
 
-    if (!frame)
-        return std::unexpected(StorageError::MEMORY_ERROR);
+        memory.mark_page(page.get_page_id());
+        return {};
+    }
 
-    auto& page = frame.value()->page();
+    switch (page_result.error()){
 
-    if (page.find(key))
-        return std::unexpected(StorageError::DUPLICATE_KEY);
+        case StorageError::MAPPING_NOT_FOUND:
+            // TODO: Criar página e associar ao
+            // dicionário existente.
+            break;
 
-    Record record{key, value};
+        case StorageError::DICTIONARY_NOT_FOUND:
+            // TODO: Criar dicionário, página e associação.
+            break;
 
-    auto result = page.insert(record);
-
-    if (!result)
-        return std::unexpected(StorageError::PAGE_ERROR);
-
-    memory.mark_dirty(FrameType::PAGE, page_id.value());
-
+        default:
+            return std::unexpected(page_result.error());
+    }
     return {};
 }
 
 
-std::expected<void, StorageError> Storage::remove(uint64_t key) {
-    auto page_id = find_page(key);
+/*
+ *  Remoção
+ *  Remove o registro e atualiza o estado da página e do dicionário.
+ */
+std::expected<void, StorageError>
+Storage::remove(uint64_t key){
+    auto page_result = memory.find_page(key);
 
-    if (!page_id)
-        return std::unexpected(page_id.error());
+    if (!page_result)
+        return std::unexpected(page_result.error());
 
-    auto frame = memory.get(FrameType::PAGE, page_id.value());
+    Page& page = **page_result;
+    const uint64_t page_id = page.get_page_id();
 
-    if (!frame)
-        return std::unexpected(StorageError::MEMORY_ERROR);
+    const uint16_t block_id = Dictionary::resolve_block_id(key);
+    const uint64_t dict_id  = Dictionary::resolve_dict_id(key);
 
-    auto& page = frame.value()->page();
+    auto dict_result = memory.get_dict(block_id, dict_id);
 
-    auto slot = page.find(key);
+    if (!dict_result)
+        return std::unexpected(dict_result.error());
 
-    if (!slot)
-        return std::unexpected(StorageError::KEY_NOT_FOUND);
+    Dictionary& dict = **dict_result;
 
-    if (!page.remove(slot.value()))
-        return std::unexpected(StorageError::PAGE_ERROR);
+    // Remove o registro da página.
+    if (auto result = page.remove_record(key); !result)
+        return result;
 
-    memory.mark_dirty(FrameType::PAGE, page_id.value());
+    memory.mark_page(page_id);
+
+    // Remove o mapeamento do dicionário.
+    if (auto result = dict.remove_mapping(key, page_id); !result)
+        return result;
+
+    memory.mark_dict(block_id, dict_id);
+
+    // Avaliações independentes.
+    if (page.is_empty()){
+        if (auto result = memory.remove_page(page_id); !result)
+            return result;
+    }
+
+    if (dict.is_empty()){
+        if (auto result = memory.remove_dict(block_id, dict_id); !result)
+            return result;
+    }
 
     return {};
-}   
+}
+
+/*
+ *  Encerramento
+ *  Delega a persistência e liberação dos recursos ao Memory.
+ */
+std::expected<void, StorageError>
+Storage::close(){
+    return memory.close();
+}

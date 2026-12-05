@@ -1,67 +1,108 @@
+#include <cstdint>
+#include <fstream>
 #include <iostream>
 #include <string>
-#include "interface.hpp"
+
+#include "storage.hpp"
+#include "output.hpp"
+#include "jsonl.hpp"
 
 
-/*
- *  Programa Principal
- *
- *  Interpreta os argumentos recebidos pela linha de comando, valida a
- *  estrutura de cada operação e encaminha a execução para a função
- *  correspondente da interface.
- *
- *  Comandos:
- *  - init: inicializa a estrutura de armazenamento.
- *  - run: executa as operações definidas no arquivo de entrada e grava
- *    os resultados no arquivo de saída.
- *  - verify: verifica a integridade dos dados armazenados.
- *  - describe: apresenta informações sobre a implementação do mecanismo.
- * 
- */
-int main(int argc, char** argv) {
-    if (argc < 2) {
-        std::cerr << "Erro: comando não informado.\n";
+int main(){
+    const std::string directory = "data";
+    const std::string workload = "data/input/workload.jsonl";
+    const std::string results = "data/output/results.jsonl";
+
+    std::ifstream input(workload);
+
+    if (!input) {
+        std::cerr << "Erro: não foi possível abrir o workload.\n";
         return 1;
     }
 
-    const std::string command = argv[1];
+    std::ofstream output_file(results, std::ios::trunc);
 
-    if (command == "init") {
-        if (argc != 4 || std::string(argv[2]) != "--data-dir") {
-            std::cerr << "Uso: engine init --data-dir <diretorio>\n";
-            return 1;
-        }
-        return init(argv[3]);
+    if (!output_file) {
+        std::cerr << "Erro: não foi possível abrir o arquivo de resultados.\n";
+        return 1;
     }
 
-    if (command == "run") {
-        if (argc != 8 ||
-            std::string(argv[2]) != "--data-dir" ||
-            std::string(argv[4]) != "--input" ||
-            std::string(argv[6]) != "--output") {
-            std::cerr << "Uso: engine run --data-dir <diretorio>"
-                      << " --input <entrada> --output <saida>\n";
-            return 1;
+    Storage storage(directory);
+    Output output(output_file);
+
+    try {
+        jsonl::Json operation;
+
+        while (jsonl::read(input, operation)) {
+            const uint64_t id =
+                operation.at("id").get<uint64_t>();
+
+            const std::string op =
+                operation.at("op").get<std::string>();
+
+            if (op == "put") {
+                const uint64_t key =
+                    operation.at("key").get<uint64_t>();
+
+                const std::string value =
+                    operation.at("value").get<std::string>();
+
+                auto result = storage.put(key, value);
+
+                if (result)
+                    output.success(id);
+                else
+                    output.error(id);
+            }
+            else if (op == "get"){
+                const uint64_t key =
+                    operation.at("key").get<uint64_t>();
+
+                auto result = storage.get(key);
+
+                if (result)
+                    output.success(id, result->value);
+                else if (result.error() == StorageError::RECORD_NOT_FOUND)
+                    output.not_found(id);
+                else
+                    output.error(id);
+            }
+            else if (op == "delete"){
+                const uint64_t key =
+                    operation.at("key").get<uint64_t>();
+
+                auto result = storage.remove(key);
+
+                if (result)
+                    output.success(id);
+                else if (result.error() == StorageError::RECORD_NOT_FOUND)
+                    output.not_found(id);
+                else
+                    output.error(id);
+            }
+            else{
+                output.error(id);
+            }
         }
-        return run(argv[3], argv[5], argv[7]);
+    }
+    catch (const std::exception& error){
+        std::cerr << "Erro durante o processamento: "
+                  << error.what() << '\n';
+
+        auto closed = storage.close();
+
+        if (!closed)
+            std::cerr << "Erro ao fechar o armazenamento.\n";
+
+        return 1;
     }
 
-    if (command == "verify") {
-        if (argc != 4 || std::string(argv[2]) != "--data-dir") {
-            std::cerr << "Uso: engine verify --data-dir <diretorio>\n";
-            return 1;
-        }
-        return verify(argv[3]);
+    auto closed = storage.close();
+
+    while (!closed) {
+        std::cerr << "Erro ao persistir os dados. Tentando novamente...\n";
+        closed = storage.close();
     }
 
-    if (command == "describe") {
-        if (argc != 2) {
-            std::cerr << "Uso: engine describe\n";
-            return 1;
-        }
-        return describe();
-    }
-
-    std::cerr << "Erro: comando desconhecido: " << command << '\n';
-    return 1;
+    return 0;
 }

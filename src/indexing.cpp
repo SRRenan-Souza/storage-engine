@@ -1,242 +1,242 @@
+#include <cstring>
 #include "indexing.hpp"
-#include "binary-utils.hpp"
+
+/*
+ *  Construtor
+ *  Cria um dicionário.
+ */
+Dictionary::Dictionary(uint16_t block_id, uint64_t dict_id)
+    : block_id(block_id),
+      dict_id(dict_id){}
 
 
 /*
-*  Construção
-*  Inicializa um índice vazio com o identificador informado.
-*/
-Index::Index(uint16_t index_id) {
-    write_header({index_id, 0});
-}
+ *  Construtor
+ *  Reconstrói um dicionário a partir de sua imagem binária.
+ */
+Dictionary::Dictionary(uint16_t block_id,uint64_t dict_id,const Buffer& data)
+    : buffer(data),
+      block_id(block_id),
+      dict_id(dict_id){}
 
 
 /*
-*  Construção
-*  Reconstrói um índice a partir de sua representação binária.
-*/
-Index::Index(const std::array<std::byte, INDEX_SIZE>& raw_data)
-    : buffer(raw_data) {}
-
-
-/*
-*  Leitura
-*  Reconstrói o cabeçalho a partir dos campos binários.
-*/
-IndexHeader Index::read_header() const {
-    return {
-        load_value<uint16_t>(buffer.data() + INDEX_ID_OFFSET),
-        load_value<uint16_t>(buffer.data() + ENTRY_COUNT_OFFSET)
-    };
-}
-
-
-/*
-*  Escrita
-*  Atualiza os metadados do cabeçalho nos respectivos campos binários.
-*/
-void Index::write_header(const IndexHeader& header) {
-    store_value(buffer.data() + INDEX_ID_OFFSET, header.index_id);
-    store_value(buffer.data() + ENTRY_COUNT_OFFSET, header.entry_count);
-}
-
-
-/*
-*  Leitura
-*  Reconstrói uma entrada do dicionário a partir dos campos binários.
-*/
-Dictionary Index::read_entry(uint16_t entry_id) const {
-    const size_t offset =
-        HEADER_SIZE + static_cast<size_t>(entry_id) * DICTIONARY_SIZE;
-
-    return {
-        load_value<uint64_t>(buffer.data() + offset),
-        load_value<uint64_t>(buffer.data() + offset + sizeof(uint64_t))
-    };
-}
-
-
-/*
-*  Escrita
-*  Armazena uma entrada do dicionário na posição indicada.
-*/
-void Index::write_entry(uint16_t entry_id, const Dictionary& entry) {
-    const size_t offset =
-        HEADER_SIZE + static_cast<size_t>(entry_id) * DICTIONARY_SIZE;
-
-    store_value(buffer.data() + offset, entry.upper_bound);
-    store_value(buffer.data() + offset + sizeof(uint64_t), entry.page_id);
-}
-
-
-/*
-*  Acesso
-*  Retorna o limite superior da entrada localizada na posição informada.
-*/
-uint64_t Index::upper_bound_at(uint16_t entry_id) const {
-    return read_entry(entry_id).upper_bound;
-}
-
-
-/*
-*  Acesso
-*  Retorna o identificador do índice.
-*/
-uint16_t Index::index_id() const {
-    return read_header().index_id;
-}
-
-
-/*
-*  Controle
-*  Retorna a quantidade de entradas armazenadas no índice.
-*/
-uint16_t Index::entry_count() const {
-    return read_header().entry_count;
-}
-
-
-/*
- *  Busca
- *  Localiza a página que armazena uma chave informada, 
- *  utilizando os limites superiores das entradas.
+ * Acesso
+ * Escalonamento da chave de um registro em relação aos blocos.
+ *
+ * - key: identificador de registro de 64 bits   (valores de 0 a 2^64 - 1).
+ * - block_id: identificador de bloco de 16 bits (valores de 0 a 2^16 - 1).
+ *
+ * - Deslocamento: key >> (64 - 16) = key >> 48,
+ *   particionando o espaço de chaves em faixas 
+ *   contínuas de 2^48 chaves por bloco.
+ *  
+ * - Registros com chaves dentro do intervalo são 
+ *   agrupados em blocos específicos.
+ *
+ *  [Bloco 0]: chaves de        0 ... 2^48 - 1
+ *  [Bloco 1]: chaves de     2^48 ... (2*2^48 - 1)
+ *      ...
+ *  [Bloco K]: chaves de (K*2^48) ... ((K+1)*2^48 - 1)
  * 
- *  Retorna o identificador da página correspondente.
+ *  - Ex.: Uma chave de 2^48 + 2 é agrupada no Bloco 1,
+ *         com chave relativa ao bloco igual a 2, pois
+ *         (2^48 + 2) >> 48 = 2.
  */
-std::expected<uint64_t, IndexError> Index::find(uint64_t key) const {
-    const uint16_t count = entry_count();
-
-    const size_t position = lower_bound_index(
-        count,
-        key,
-        [this](size_t i) {
-            return upper_bound_at(static_cast<uint16_t>(i));
-        }
-    );
-
-    if (position >= count) {
-        return std::unexpected(IndexError::ENTRY_NOT_FOUND);
-    }
-
-    return read_entry(static_cast<uint16_t>(position)).page_id;
+uint16_t Dictionary::resolve_block_id(uint64_t key){
+    return static_cast<uint16_t>(key >> (64 - BLOCK_BITS));
 }
 
 
 /*
-*  Inserção
-*  Adiciona uma nova entrada ao dicionário, preservando
-*  a ordenação crescente dos limites superiores.
-*/
-std::expected<void, IndexError> Index::insert(const Dictionary& entry) {
-    IndexHeader header = read_header();
+ * Acesso
+ * Escalonamento da chave de um registro em relação aos dicionários.
+ *
+ * - Deslocamento: key >> 13,
+ *   particionando o espaço de chaves em faixas 
+ *   contínuas de 2^13 chaves por dicionário.
+ * 
+ * - Máscara: (1ULL << 30) - 1,
+ *   Cria uma máscara binária de 30 LSB.
+ * 
+ * - Extração:  (key >> 13) & ((1ULL << 30) - 1).
+ *   Extrai os bits [13 ... 42] da chave.
+ *
+ *  [Dicionário 0]: chaves de        0 ... 2^13 - 1
+ *  [Dicionário 1]: chaves de     2^30 ... (2*2^13 - 1)
+ *       ...
+ *  [Dicionário D]: chaves de (D*2^30) ... ((D+1)*2^13 - 1)
+ * 
+ *  - Ex.: Uma chave de 2^48 + 2 é agrupada no Dicionário 0,
+ *         pois (2^48 + 2) >> 13 = 2^35; 2^35 & Máscara = 0. 
+ */
+uint64_t Dictionary::resolve_dict_id(uint64_t key){
+    return (key >> MAPPING_BITS) & ((1ULL << DICTIONARY_BITS) - 1);
+}
 
-    if (header.entry_count >= MAX_ENTRIES) {
-        return std::unexpected(IndexError::INDEX_FULL);
-    }
-
-    const size_t position = lower_bound_index(
-        header.entry_count,
-        entry.upper_bound,
-        [this](size_t i) {
-            return upper_bound_at(static_cast<uint16_t>(i));
-        }
-    );
-
-    if (position < header.entry_count &&
-        upper_bound_at(static_cast<uint16_t>(position)) == entry.upper_bound) {
-        return std::unexpected(IndexError::DUPLICATE_ENTRY);
-    }
-
-    // Move the following entries one position to the right.
-    const size_t destination =
-        HEADER_SIZE + (position + 1) * DICTIONARY_SIZE;
-
-    const size_t source =
-        HEADER_SIZE + position * DICTIONARY_SIZE;
-
-    const size_t bytes_to_move =
-        (header.entry_count - position) * DICTIONARY_SIZE;
-
-    std::memmove(
-        buffer.data() + destination,
-        buffer.data() + source,
-        bytes_to_move
-    );
-
-    write_entry(static_cast<uint16_t>(position), entry);
-
-    ++header.entry_count;
-    write_header(header);
-
-    return {};
+/*
+ * Acesso
+ * Escalonamento da chave de um registro em relação aos mapas.
+ * 
+ * - Máscara: (1ULL << 13) - 1,
+ *   Cria uma máscara binária de 13 LSB.
+ * 
+ * - Extração: (key) & ((1ULL << 13) - 1).
+ *   Extrai os bits [0 ... 12] significativos da chave.
+ *
+ *  [Mapa 0]: chaves de        0 ... 8191
+ *  [Mapa 1]: chaves de     8192 ... 16383
+ *     ...
+ *  [Mapa M]: chaves de (M*8192) ... (M+1)*8192 - 1
+ * 
+ *  - Ex.: Uma chave de 2^48 + 2 é agrupada na posição no Mapa 2,
+ *         pois (2^48 + 2) & Máscara = 2. 
+ */
+uint16_t Dictionary::relative_key(uint64_t key){
+    return static_cast<uint16_t>(key & ((1ULL << MAPPING_BITS) - 1));
 }
 
 
-/*
- *  Remoção
- *  Remove a entrada identificada pelo limite superior informado,
- *  reorganizando as entradas para preservar a continuidade do dicionário.
- */
-bool Index::remove(uint64_t upper_bound) {
-    IndexHeader header = read_header();
+uint64_t Dictionary::composed_key(uint16_t block_id, uint64_t dict_id){
+    return (static_cast<uint64_t>(block_id) << DICTIONARY_BITS) | dict_id;
+}
 
-    const size_t position = lower_bound_index(
-        header.entry_count,
-        upper_bound,
-        [this](size_t i) {
-            return upper_bound_at(static_cast<uint16_t>(i));
-        }
-    );
+uint64_t Dictionary::composed_key() const{
+    return composed_key(block_id, dict_id);
+}
 
-    if (position >= header.entry_count ||
-        upper_bound_at(static_cast<uint16_t>(position)) != upper_bound) {
+uint16_t Dictionary::get_block_id() const{
+    return block_id;
+}
+
+uint64_t Dictionary::get_dict_id() const{
+    return dict_id;
+}
+
+
+uint64_t Dictionary::dict_offset(uint16_t block_id, uint64_t dict_id){
+
+    const uint64_t global_id =
+        (static_cast<uint64_t>(block_id)
+        << Dictionary::DICTIONARY_BITS) | dict_id;
+
+    return global_id * DICTIONARY_SIZE;
+}
+
+
+/* Resolver isso */
+bool Dictionary::is_empty() const{
+    for (uint16_t i = 0; i < MAPPING_LIMIT; ++i){
+        if (is_occupied(i))
+            return false;
+    }
+    return true;
+}
+
+/* Outra forma de testar*/
+bool Dictionary::is_occupied(uint16_t position) const{
+    if (position >= MAPPING_LIMIT)
         return false;
-    }
 
-    const size_t destination =
-        HEADER_SIZE + position * DICTIONARY_SIZE;
+    Mapping mapping{};
 
-    const size_t source =
-        destination + DICTIONARY_SIZE;
-
-    const size_t bytes_to_move =
-        (header.entry_count - position - 1) * DICTIONARY_SIZE;
-
-    std::memmove(
-        buffer.data() + destination,
-        buffer.data() + source,
-        bytes_to_move
+    std::memcpy(
+        &mapping,
+        buffer.data() + mapping_offset(position),
+        MAPPING_SIZE
     );
 
-    --header.entry_count;
-    write_header(header);
+    return mapping.upper_bound != 0;
+}
+
+
+std::expected<Mapping, StorageError>
+Dictionary::read_mapping(uint16_t position) const{
+    if (position >= MAPPING_LIMIT || !is_occupied(position))
+        return std::unexpected(StorageError::MAPPING_NOT_FOUND);
+
+    Mapping mapping{};
+
+    const std::byte* source = buffer.data() + mapping_offset(position);
+
+    std::memcpy(&mapping.upper_bound, source, sizeof(mapping.upper_bound));
+    std::memcpy(
+        &mapping.page_id,
+        source + sizeof(mapping.upper_bound),
+        sizeof(mapping.page_id)
+    );
+
+    return mapping;
+}
+
+
+std::expected<void, StorageError>
+Dictionary::write_mapping(uint16_t position, const Mapping& mapping){
+
+    if (position >= MAPPING_LIMIT || is_occupied(position))
+        return std::unexpected(StorageError::INVALID_MAPPING);
+
+    std::byte* destination = buffer.data() + mapping_offset(position);
+
+    std::memcpy(
+        destination,
+        &mapping.upper_bound,
+        sizeof(mapping.upper_bound)
+    );
+
+    std::memcpy(
+        destination + sizeof(mapping.upper_bound),
+        &mapping.page_id,
+        sizeof(mapping.page_id)
+    );
+
+    // Atualizar o controle de ocupação.
+
+    return{};
+}
+
+
+std::expected<void, StorageError> 
+Dictionary::insert_mapping(uint64_t key, uint64_t page_id){
+
+}
+
+std::expected<void, StorageError> 
+Dictionary::remove_mapping(uint64_t key, uint64_t page_id){
+
+}
+
+
+bool Dictionary::update(uint16_t position, const Mapping& mapping){
+
+    if (position >= MAPPING_LIMIT || !is_occupied(position))
+        return false;
+
+    std::memcpy(
+        buffer.data() + mapping_offset(position),
+        &mapping,
+        MAPPING_SIZE
+    );
 
     return true;
 }
 
 
-/*
- *  Atualização
- *  Substitui uma entrada existente por outra, 
- *  permitindo atualizar sua página associada.
-*/
-bool Index::update(const Dictionary& entry) {
-    const uint16_t count = entry_count();
+std::expected<void, StorageError> 
+Dictionary::clear_mapping(uint16_t position){
 
-    const size_t position = lower_bound_index(
-        count,
-        entry.upper_bound,
-        [this](size_t i) {
-            return upper_bound_at(static_cast<uint16_t>(i));
-        }
+    if (position >= MAPPING_LIMIT || !is_occupied(position))
+        return std::unexpected(StorageError::INVALID_MAPPING);
+
+    std::memset(
+        buffer.data() + mapping_offset(position),
+        0,
+        MAPPING_SIZE
     );
+    return{};
+}
 
-    if (position >= count ||
-        upper_bound_at(static_cast<uint16_t>(position)) != entry.upper_bound) {
-        return false;
-    }
 
-    write_entry(static_cast<uint16_t>(position), entry);
-
-    return true;
+const Dictionary::Buffer& Dictionary::raw_data() const{
+    return buffer;
 }

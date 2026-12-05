@@ -1,167 +1,291 @@
 #include "memory.hpp"
-
 #include <utility>
-#include <limits>
+
+/* [Inicialização] */
+
+Memory::Memory(const std::filesystem::path& directory)
+    : file_manager(directory){}
 
 
-size_t Memory::Hash::operator()(const Key& key) const {
-    size_t type_hash = std::hash<uint8_t>{}(
-        static_cast<uint8_t>(key.type)
-    );
-
-    size_t id_hash = std::hash<uint64_t>{}(key.id);
-
-    return type_hash ^ (id_hash << 1);
+std::expected<void, StorageError>
+Memory::initialize(){ 
+    return file_manager.initialize(); 
 }
 
 
-Memory::Memory(FileManager& file_manager)
-    : file_manager(file_manager) {}
+// [Acesso e resolução]
+std::expected<Page*, StorageError>
+Memory::get_page(uint64_t page_id){
 
+    // Verifica se a página já está residente.
+    auto it = pages.find(page_id);
 
-std::expected<Frame, MemoryError> Memory::load(
-    FrameType type,
-    uint64_t id
-) {
-    if (type == FrameType::PAGE) {
-        auto result = file_manager.load_page(id);
-
-        if (!result)
-            return std::unexpected(MemoryError::LOAD_FAILED);
-
-        return Frame(std::move(*result));
+    if (it != pages.end()){
+        it->second.last_access = ++page_access;
+        return &it->second.object;
     }
 
-    if (id > std::numeric_limits<uint16_t>::max())
-        return std::unexpected(MemoryError::LOAD_FAILED);
+    // Carrega a página do armazenamento.
+    auto loaded = file_manager.load_page(page_id);
 
-    auto result = file_manager.load_index(id);
-
-    if (!result)
-        return std::unexpected(MemoryError::LOAD_FAILED);
-
-    return Frame(std::move(*result));
+    if (!loaded){
+        return std::unexpected(loaded.error());
+    }
+    return insert_page(std::move(*loaded));
 }
 
 
-std::expected<void, MemoryError> Memory::save(Frame& frame) {
-    if (!frame.is_dirty())
-        return {};
+std::expected<Dictionary*, StorageError>
+Memory::get_dict(uint16_t block_id, uint64_t dict_id){
 
-    if (frame.get_type() == FrameType::PAGE) {
-        auto result = file_manager.save_page(frame.page());
+    const uint64_t key = Dictionary::composed_key(block_id, dict_id);
 
-        if (!result)
-            return std::unexpected(MemoryError::SAVE_FAILED);
-    }
-    else {
-        auto result = file_manager.save_index(frame.index());
+    // Verifica se o Dictionary já está residente.
+    auto it = dictionaries.find(key);
 
-        if (!result)
-            return std::unexpected(MemoryError::SAVE_FAILED);
+    if (it != dictionaries.end()){
+        it->second.last_access = ++dict_access;
+        return &it->second.object;
     }
 
-    frame.mark_clean();
+    // Carrega o Dictionary do armazenamento.
+    auto loaded = file_manager.load_dict(block_id, dict_id);
 
-    return {};
+    if (!loaded){
+        return std::unexpected(loaded.error());
+    }
+    return insert_dict(std::move(*loaded));
 }
 
 
-std::expected<Frame*, MemoryError> Memory::get(
-    FrameType type,
-    uint64_t id
-) {
-    const Key key{type, id};
-
-    auto it = frames.find(key);
-
-    if (it != frames.end())
-        return &it->second;
-
-    auto result = load(type, id);
-
-    if (!result)
-        return std::unexpected(result.error());
-
-    auto [inserted, success] = frames.emplace(
-        key,
-        std::move(*result));
-
-    if (!success)
-        return std::unexpected(MemoryError::LOAD_FAILED);
-
-    return &inserted->second;
-}
-
-
-std::expected<void, MemoryError> Memory::insert(MemoryObject object) {
+std::expected<Page*, StorageError>
+Memory::find_page(uint64_t key){
     
-    Frame frame = std::visit(
-        [](auto&& value) {
-            return Frame(std::move(value));
-        },
-        std::move(object)
+    const uint16_t block_id = Dictionary::resolve_block_id(key);
+    const uint64_t dict_id  = Dictionary::resolve_dict_id(key);
+    const uint16_t relative = Dictionary::relative_key(key);
+
+    // Obtém o Dictionary, carregando-o se necessário.
+    auto dict_result = get_dict(block_id, dict_id);
+
+    if (!dict_result){
+        return std::unexpected(dict_result.error());
+    }
+    const Dictionary& dict = **dict_result;
+
+    // Procura o intervalo correspondente à chave.
+    for (uint16_t i = 0; i < Dictionary::MAX_ENTRIES; ++i){
+
+        if (dict.is_occupied(i)){
+            auto entry = dict.read_mapping(i);
+
+            if (!entry)
+                return std::unexpected(entry.error());
+
+            if (entry->upper_bound >= relative)
+                return get_page(entry->page_id);
+        }
+    }
+    return std::unexpected(StorageError::MAPPING_NOT_FOUND);
+}
+
+
+
+Memory::Buffer<uint64_t, Page>::iterator 
+Memory::victim_page(){
+    return std::min_element(
+        pages.begin(), pages.end(),
+        [](const auto& a, const auto& b) {
+            return a.second.last_access < b.second.last_access;
+        }
     );
-
-    Key key{frame.get_type(), frame.get_id()};
-
-    if (frames.contains(key))
-        return std::unexpected(MemoryError::DUPLICATE_FRAME);
-
-    frame.mark_dirty();
-    frames.emplace(key, std::move(frame));
-
-    return {};
-}
-
-std::expected<void, MemoryError> Memory::evict(
-    FrameType type,
-    uint64_t id
-) {
-    auto it = frames.find(Key{type, id});
-
-    if (it == frames.end())
-        return {};
-
-    auto result = save(it->second);
-
-    if (!result)
-        return std::unexpected(result.error());
-
-    frames.erase(it);
-
-    return {};
 }
 
 
-std::expected<void, MemoryError> Memory::close() {
-    for (auto& [key, entry] : frames) {
-        auto result = save(entry);
+Memory::Buffer<uint64_t, Dictionary>::iterator 
+Memory::victim_dict(){
+    return std::min_element(
+        dictionaries.begin(), dictionaries.end(),
+        [](const auto& a, const auto& b) {
+            return a.second.last_access < b.second.last_access;
+        }
+    );
+}
 
-        if (!result)
+
+std::expected<void, StorageError>
+Memory::evict_page(){
+
+    auto it = victim_page();
+
+    if (it->second.dirty){
+        if (auto result = file_manager.save_page(it->second.object); !result)
+            return result;
+    }
+
+    pages.erase(it);
+    return {};
+}
+
+
+std::expected<void, StorageError>
+Memory::evict_dict(){
+
+    auto it = victim_dict();
+
+    if (it->second.dirty){
+        if (auto result = file_manager.save_dict(it->second.object); !result)
+            return result;
+    }
+
+    dictionaries.erase(it);
+    return {};
+}
+
+
+
+// [Inserção]
+std::expected<Page*, StorageError>
+Memory::insert_page(Page page){
+    const uint64_t page_id = page.get_page_id();
+
+    if (pages.size() >= PAGE_BUFFER_CAPACITY){
+        if (auto result = evict_page(); !result)
             return std::unexpected(result.error());
     }
 
-    frames.clear();
+    auto [inserted_it, inserted] = pages.emplace(
+        page_id,
+        Cache<Page>{
+            .object = std::move(page),
+            .dirty = false,
+            .last_access = ++page_access
+        }
+    );
+
+    if (!inserted)
+        return std::unexpected(StorageError::DUPLICATED_PAGE);
+
+    return &inserted_it->second.object;
+}
+
+
+std::expected<Dictionary*, StorageError>
+Memory::insert_dict(Dictionary dict){
+
+    const uint64_t key = dict.composed_key();
+
+    if (dictionaries.size() >= DICTIONARY_BUFFER_CAPACITY){
+        if (auto result = evict_dict(); !result)
+            return std::unexpected(result.error());
+    }
+
+    auto [it, inserted] = dictionaries.emplace(
+        key,
+        Cache<Dictionary>{
+            .object = std::move(dict),
+            .dirty = false,
+            .last_access = ++dict_access
+        }
+    );
+    /* VER OS DUPLICADOS */
+    if (!inserted){
+        return std::unexpected(StorageError::DUPLICATED_DICTIONARY);
+    }
+
+    return &it->second.object;
+}
+
+
+// [Controle de modificações]
+void Memory::mark_page(uint64_t page_id){
+    auto it = pages.find(page_id);
+
+    if (it != pages.end()){
+        it->second.dirty = true;
+        it->second.last_access = ++page_access;
+    }
+}
+
+void Memory::mark_dict(uint16_t block_id, uint64_t dict_id){
+    const uint64_t key = Dictionary::composed_key(block_id, dict_id);
+
+    auto it = dictionaries.find(key);
+
+    if (it != dictionaries.end()){
+        it->second.dirty = true;
+        it->second.last_access = ++dict_access;
+    }
+}
+
+// [Remoção]
+std::expected<void, StorageError>
+Memory::remove_page(uint64_t page_id){
+    auto result = file_manager.remove_page(page_id);
+
+    if (!result)
+        return std::unexpected(result.error());
+
+    pages.erase(page_id);
+
+    return {};
+}
+
+std::expected<void, StorageError>
+Memory::remove_dict(uint16_t block_id, uint64_t dict_id){
+    auto result = file_manager.remove_dict(block_id, dict_id);
+
+    if (!result)
+        return std::unexpected(result.error());
+
+    dictionaries.erase(Dictionary::composed_key(block_id, dict_id));
 
     return {};
 }
 
 
-size_t Memory::used_memory() const {
-    size_t total = 0;
+// [Persistência e encerramento]
+std::expected<void, StorageError>
+Memory::close(){
 
-    for (const auto& [key, entry] : frames) {
-        if (entry.get_type() == FrameType::PAGE)
-            total += Page::PAGE_SIZE;
-        else
-            total += Index::INDEX_SIZE;
+    // Persiste as páginas modificadas.
+    for (const auto& [page_id, cache] : pages){
+        if (cache.is_dirty()){
+    
+            auto result = file_manager.save_page(cache.object);
+            if (!result){
+                return std::unexpected(result.error());
+            }
+        }
     }
 
-    return total;
+    // Persiste os Dictionaries modificados.
+    for (const auto& [composed_key, cache] : dictionaries){
+        if (cache.is_dirty()){
+        
+            auto result = file_manager.save_dict(cache.object);
+            if (!result){
+                return std::unexpected(result.error());
+            }
+        }
+    }
+    // Libera os buffers somente após todas as gravações.
+    pages.clear();
+    dictionaries.clear();
+
+    return{};
 }
 
+// [Informação]
+size_t Memory::used_memory() const{
+    return pages.size() * sizeof(Page)
+         + dictionaries.size() * sizeof(Dictionary);
+}
 
-size_t Memory::frame_count() const {
-    return frames.size();
+size_t Memory::page_count() const{
+    return pages.size();
+}
+
+size_t Memory::dict_count() const{
+    return dictionaries.size();
 }

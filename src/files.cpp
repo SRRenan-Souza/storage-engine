@@ -1,234 +1,290 @@
-#include <fstream>
-#include <cstring>
-#include <system_error>
 
 #include "files.hpp"
 
+#include <fstream>
+#include <system_error>
+
 FileManager::FileManager(const std::filesystem::path& directory)
-    : pages_directory(directory / "pages"),
-      indexes_directory(directory / "indexes"),
-      serials_file(directory / "serials") {}
+    : directory(directory),
+      pages_file(directory / "pages.db"),
+      indexes_file(directory / "indexes.db"){}
 
 
-std::filesystem::path
-FileManager::page_path(uint64_t page_id) const {
-    return pages_directory /
-        (std::to_string(page_id) + ".page");
+/* [Limitações]:
+ *
+ * Overhead do Header e Slots nas páginas restringe a
+ * quantidade total de páginas no pior caso, quando
+ * sua capacidade é consumida por um único registro.
+ *
+ * Trata-se de uma combinação de efeitos, envolvendo a
+ * estrutura de páginas projetada e as limitações da arquitetura.
+ *
+ * Páginas válidas     : 2^50 páginas de 8 KB.
+ * Blocos válidos      : 2^16 blocos contendo 2^30 dicionários.
+ * Dicionários válidos : 2^46 dicionários de 80 KB.
+ *
+ */
+bool FileManager::valid_page(uint64_t page_id){
+    return page_id < PAGE_LIMIT;
+}
+
+bool FileManager::valid_block(uint16_t block_id){
+    return block_id < BLOCK_LIMIT;
+}
+
+bool FileManager::valid_dict(uint64_t dict_id){
+    return dict_id < DICTIONARY_LIMIT;
 }
 
 
-std::filesystem::path
-FileManager::index_path(uint16_t index_id) const {
-    return indexes_directory /
-        (std::to_string(index_id) + ".index");
-}
-
-
-// Cria os diretórios necessários.
-std::expected<void, FileError>
-FileManager::initialize() {
+std::expected<void, StorageError>
+FileManager::ensure_file(
+    const std::filesystem::path& path,
+    uint64_t end_offset
+) const{
     std::error_code ec;
+    const auto current_size = std::filesystem::file_size(path, ec);
 
-    std::filesystem::create_directories(pages_directory, ec);
+    if (ec){
+        return std::unexpected(
+            ec == std::errc::no_such_file_or_directory
+                ? StorageError::FILE_NOT_FOUND
+                : StorageError::WRITE_ERROR
+        );
+    }
 
-    if (ec)
-        return std::unexpected(FileError::DIRECTORY_ERROR);
+    if (end_offset > current_size){
+        std::filesystem::resize_file(path, end_offset, ec);
 
-    std::filesystem::create_directories(indexes_directory, ec);
+        if (ec){
+            return std::unexpected(StorageError::WRITE_ERROR);
+        }
+    }
 
-    if (ec)
-        return std::unexpected(FileError::DIRECTORY_ERROR);
-
-    return {};
+    return{};
 }
 
 
-// Carrega uma Page.
-std::expected<Page, FileError>
-FileManager::load_page(uint64_t page_id) {
-    auto buffer = read_buffer<Page::PAGE_SIZE>(
-        page_path(page_id)
+std::expected<void, StorageError>
+FileManager::read_buffer(
+    const std::filesystem::path& path,
+    uint64_t offset,
+    std::byte* buffer,
+    size_t size
+) const{
+    std::ifstream file(path, std::ios::binary);
+
+    if (!file.is_open()){
+        return std::unexpected(StorageError::READ_ERROR);
+    }
+
+    file.seekg(static_cast<std::streamoff>(offset));
+
+    if (!file){
+        return std::unexpected(StorageError::READ_ERROR);
+    }
+
+    file.read(
+        reinterpret_cast<char*>(buffer),
+        static_cast<std::streamsize>(size)
     );
 
-    if (!buffer)
-        return std::unexpected(buffer.error());
+    if (!file || file.gcount() != static_cast<std::streamsize>(size)){
+        return std::unexpected(StorageError::READ_ERROR);
+    }
 
-    return Page(*buffer);
+    return{};
 }
 
 
-// Carrega um Index.
-std::expected<Index, FileError>
-FileManager::load_index(uint16_t index_id) {
-    auto buffer = read_buffer<Index::INDEX_SIZE>(
-        index_path(index_id)
-    );
+std::expected<void, StorageError>
+FileManager::write_buffer(
+    const std::filesystem::path& path,
+    uint64_t offset,
+    const std::byte* buffer,
+    size_t size
+) const{
+    if (size == 0){
+        return{};
+    }
 
-    if (!buffer)
-        return std::unexpected(buffer.error());
-
-    return Index(*buffer);
-}
-
-
-// Persiste uma Page.
-std::expected<void, FileError>
-FileManager::save_page(const Page& page) {
-    return write_buffer(
-        page_path(page.page_id()),
-        page.raw_data()
-    );
-}
-
-
-// Persiste um Index.
-std::expected<void, FileError>
-FileManager::save_index(const Index& index) {
-    return write_buffer(
-        index_path(index.index_id()),
-        index.raw_data()
-    );
-}
-
-
-std::expected<SerialPage, FileError>
-FileManager::save_serial(
-    uint64_t key,
-    const std::string& value
-) {
-    constexpr uint64_t PAGE_SIZE = Page::PAGE_SIZE;
-
-    if (value.empty())
-        return std::unexpected(FileError::INVALID_FILE_SIZE);
-
-    const uint64_t size = value.size();
-
-    const uint64_t page_count =
-        (size + PAGE_SIZE - 1) / PAGE_SIZE;
-
-    if (page_count > std::numeric_limits<uint32_t>::max())
-        return std::unexpected(FileError::WRITE_ERROR);
-
-    std::error_code ec;
-
-    const uint64_t file_size =
-        std::filesystem::file_size(serials_file, ec);
-
-    if (ec)
-        return std::unexpected(FileError::READ_ERROR);
-
-    if (file_size % PAGE_SIZE != 0)
-        return std::unexpected(FileError::INVALID_FILE_SIZE);
-
-    const uint64_t first_page = file_size / PAGE_SIZE;
+    if (auto result = ensure_file(path, offset + size); !result){
+        return std::unexpected(result.error());
+    }
 
     std::fstream file(
-        serials_file,
+        path,
         std::ios::binary | std::ios::in | std::ios::out
     );
 
-    if (!file.is_open())
-        return std::unexpected(FileError::WRITE_ERROR);
-
-    std::array<std::byte, PAGE_SIZE> buffer{};
-
-    uint64_t written = 0;
-
-    for (uint64_t i = 0; i < page_count; ++i) {
-        buffer.fill(std::byte{0});
-
-        const uint64_t chunk_size =
-            std::min(PAGE_SIZE, size - written);
-
-        std::memcpy(
-            buffer.data(),
-            value.data() + written,
-            chunk_size
-        );
-
-        file.seekp(
-            static_cast<std::streamoff>(
-                (first_page + i) * PAGE_SIZE
-            )
-        );
-
-        file.write(
-            reinterpret_cast<const char*>(buffer.data()),
-            PAGE_SIZE
-        );
-
-        if (!file)
-            return std::unexpected(FileError::WRITE_ERROR);
-
-        written += chunk_size;
+    if (!file.is_open()){
+        return std::unexpected(StorageError::WRITE_ERROR);
     }
 
-    return SerialPage{
-        key,
-        first_page,
-        size,
-        static_cast<uint32_t>(page_count)
-    };
+    file.seekp(static_cast<std::streamoff>(offset));
+
+    if (!file){
+        return std::unexpected(StorageError::WRITE_ERROR);
+    }
+
+    file.write(
+        reinterpret_cast<const char*>(buffer),
+        static_cast<std::streamsize>(size)
+    );
+
+    file.flush();
+
+    if (!file){
+        return std::unexpected(StorageError::WRITE_ERROR);
+    }
+
+    return{};
 }
 
 
-std::expected<std::string, FileError>
-FileManager::load_serial(const SerialPage& serial) {
-    constexpr uint64_t PAGE_SIZE = Page::PAGE_SIZE;
-
-    if (serial.page_count == 0 || serial.size == 0)
-        return std::unexpected(FileError::INVALID_FILE_SIZE);
-
-    const uint64_t required_pages =
-        (serial.size + PAGE_SIZE - 1) / PAGE_SIZE;
-
-    if (required_pages != serial.page_count)
-        return std::unexpected(FileError::INVALID_FILE_SIZE);
-
+std::expected<void, StorageError>
+FileManager::initialize(){
     std::error_code ec;
 
-    const uint64_t file_size =
-        std::filesystem::file_size(serials_file, ec);
+    if (!directory.empty()){
+        std::filesystem::create_directories(directory, ec);
 
-    if (ec)
-        return std::unexpected(FileError::READ_ERROR);
-
-    const uint64_t offset = serial.id * PAGE_SIZE;
-    const uint64_t region_size =
-        static_cast<uint64_t>(serial.page_count) * PAGE_SIZE;
-
-    if (offset > file_size || region_size > file_size - offset)
-        return std::unexpected(FileError::INVALID_FILE_SIZE);
-
-    std::ifstream file(serials_file, std::ios::binary);
-
-    if (!file.is_open())
-        return std::unexpected(FileError::READ_ERROR);
-
-    std::string value(serial.size, '\0');
-
-    uint64_t read = 0;
-
-    for (uint64_t i = 0; i < serial.page_count; ++i) {
-        const uint64_t chunk_size =
-            std::min(PAGE_SIZE, serial.size - read);
-
-        file.seekg(
-            static_cast<std::streamoff>(
-                offset + i * PAGE_SIZE
-            )
-        );
-
-        file.read(
-            value.data() + read,
-            static_cast<std::streamsize>(chunk_size)
-        );
-
-        if (!file)
-            return std::unexpected(FileError::READ_ERROR);
-
-        read += chunk_size;
+        if (ec){
+            return std::unexpected(StorageError::WRITE_ERROR);
+        }
     }
 
-    return value;
+    for (const auto& path :{pages_file, indexes_file}){
+        std::ofstream file(path, std::ios::binary | std::ios::app);
+
+        if (!file.is_open()){
+            return std::unexpected(StorageError::WRITE_ERROR);
+        }
+    }
+
+    return{};
+}
+
+
+    std::expected<Page, StorageError>
+    FileManager::load_page(uint64_t page_id){
+        
+        if (!valid_page(page_id)){
+            return std::unexpected(StorageError::INVALID_FILE_SIZE);
+        }
+
+        Page::Buffer buffer{};
+        const uint64_t offset = Page::page_offset(page_id);
+
+        if (auto result = read_buffer(
+            pages_file, offset, buffer.data(), buffer.size()
+        ); !result){
+            return std::unexpected(result.error());
+        }
+
+        Page page(buffer);
+
+        if (page.get_page_id() != page_id){
+            return std::unexpected(StorageError::PAGE_NOT_FOUND);
+        }
+
+        return page;
+    }
+
+
+std::expected<void, StorageError>
+FileManager::save_page(const Page& page){
+    const uint64_t page_id = page.get_page_id();
+
+    if (!valid_page(page_id)){
+        return std::unexpected(StorageError::INVALID_FILE_SIZE);
+    }
+
+    const auto& buffer    = page.raw_data();
+    const uint64_t offset = Page::page_offset(page_id);
+
+    return write_buffer(
+        pages_file, offset, buffer.data(), buffer.size()
+    );
+}
+
+
+std::expected<Dictionary, StorageError>
+FileManager::load_dict(uint16_t block_id, uint64_t dict_id){
+
+    if (!valid_block(block_id) || !valid_dict(dict_id)){
+        return std::unexpected(StorageError::INVALID_FILE_SIZE);
+    }
+
+    const uint64_t offset = Dictionary::dict_offset(block_id, dict_id);
+
+    Dictionary::Buffer buffer{};
+
+    if (auto result = read_buffer(
+        indexes_file, offset, buffer.data(), buffer.size()
+    ); !result){
+        return std::unexpected(result.error());
+    }
+
+    Dictionary dict(block_id, dict_id, buffer);
+
+    if (dict.get_block_id() != block_id ||
+        dict.get_dict_id()  != dict_id){
+        return std::unexpected(StorageError::MAPPING_NOT_FOUND);
+    }
+
+    return dict;
+}
+
+std::expected<void, StorageError>
+FileManager::save_dict(const Dictionary& dict){
+    const uint16_t block_id = dict.get_block_id();
+    const uint64_t dict_id  = dict.get_dict_id();
+
+    if (!valid_block(block_id) ||
+        !valid_dict(dict_id)){
+        return std::unexpected(StorageError::INVALID_FILE_SIZE);
+    }
+
+    const auto& buffer = dict.raw_data();
+    const uint64_t offset = Dictionary::dict_offset(block_id, dict_id);
+
+    return write_buffer(
+        indexes_file, offset, buffer.data(), buffer.size()
+    );
+}
+
+
+std::expected<void, StorageError>
+FileManager::remove_page(uint64_t page_id){
+
+    if (!valid_page(page_id)){
+        return std::unexpected(StorageError::INVALID_FILE_SIZE);
+    }
+
+    Page::Buffer empty{};
+
+    return write_buffer(
+        pages_file,
+        Page::page_offset(page_id),
+        empty.data(),
+        empty.size()
+    );
+}
+
+std::expected<void, StorageError>
+FileManager::remove_dict(uint16_t block_id, uint64_t dict_id){
+
+    if (!valid_block(block_id) || !valid_dict(dict_id)){
+        return std::unexpected(StorageError::INVALID_FILE_SIZE);
+    }
+
+    Dictionary::Buffer empty{};
+
+    return write_buffer(
+        indexes_file,
+        Dictionary::dict_offset(block_id, dict_id),
+        empty.data(),
+        empty.size()
+    );
 }

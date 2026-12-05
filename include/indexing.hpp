@@ -4,98 +4,107 @@
 #include <cstddef>
 #include <cstdint>
 #include <expected>
-
 #include "errors.hpp"
 
-
 /*
- *  Dicionário
- *  Representação de uma associação entre o limite superior de um
- *  intervalo de chaves e a página responsável por armazená-lo.
- * 
- *  upper_bound: limite superior do intervalo de chaves.
- *  page_id: identificador único da página.
+ * Mapa
+ * Índice que mapeia a localização de um registro.
  *
+ * - upper_bound: intervalo superior de chaves na página.
+ * - page_id: página que o registro está alocado.
+ * 
+ * - O upper_bound permite que registros com intervalos de
+ *   chave abaixo do limite sejam armazenados no mesmo local.
+ * 
  */
-struct Dictionary {
-    uint64_t upper_bound;
+struct Mapping{
+    uint16_t upper_bound;
     uint64_t page_id;
 
-    static constexpr size_t serialized_size() {
-        return sizeof(uint64_t) + sizeof(uint64_t);
+    static constexpr uint16_t serialized_size(){
+        return sizeof(uint16_t) + sizeof(uint64_t);
     }
 };
 
 
 /*
- *  Cabeçalho
- *  Armazena os metadados necessários para identificar um
- *  índice e determinar quantas entradas estão armazenadas.
+ * Dicionário
+ * Representação lógica um conjunto de registros mapeados.
+ *
+ * - block_id: posição lógica do dicionário no arquivo de índices.
+ * - dict_id: posição relativa do dicionário no arquivo de índices.
+ * 
+ * Layout:
+ * [Bloco][Dicionários ...][Mapas...]
+ * 
+ * - O arquivo de índices em disco é segmentado em blocos lógicos, cada 
+ *   bloco contém vários dicionários e, por sua vez, cada dicionário 
+ *   comporta diversos mapas guardando ponteiros para páginas.
+ * 
  */
-struct IndexHeader {
-    uint16_t index_id;
-    uint16_t entry_count;
-
-    static constexpr size_t serialized_size() {
-        return sizeof(uint16_t) + sizeof(uint16_t);
-    }
-};
-
-
-/*
- *  Índice
- *  Representa uma estrutura de indexação composta por um
- *  cabeçalho e um dicionário de entradas ordenadas.
- *
- *  Cada entrada associa o limite superior de um subintervalo ao
- *  identificador da página responsável por armazenar suas chaves.
- *
- *  Os subintervalos são mantidos em ordem crescente de limite superior,
- *  permitindo localizar a página correspondente por busca binária.
- *
- *  Layout:
- *  [IndexHeader][Dictionary...][Espaço livre]
- */
-class Index {
+class Dictionary{
 public:
-    // Layout do cabeçalho.
-    static constexpr size_t INDEX_SIZE = 8192;
-    static constexpr size_t INDEX_ID_OFFSET    = 0;
-    static constexpr size_t ENTRY_COUNT_OFFSET = 2;
+    // [Dados]: Tamanhos físicos das estruturas.
+    static constexpr size_t DICTIONARY_SIZE = 80 * 1024;
+    static constexpr size_t MAPPING_SIZE    = Mapping::serialized_size();
+    static constexpr size_t MAPPING_LIMIT   = DICTIONARY_SIZE / MAPPING_SIZE;
 
-    // Tamanhos físicos.
-    static constexpr size_t HEADER_SIZE     = IndexHeader::serialized_size();
-    static constexpr size_t DICTIONARY_SIZE = Dictionary::serialized_size();
+    // [Dados]: Tamanho dos lógicos do Layout.
+    static constexpr uint8_t BLOCK_BITS      = 16;
+    static constexpr uint8_t DICTIONARY_BITS = 30;
+    static constexpr uint8_t MAPPING_BITS    = 13;
 
-    // Máximo de entradas de dicionário.
-    static constexpr size_t MAX_ENTRIES =
-        (INDEX_SIZE - HEADER_SIZE) / DICTIONARY_SIZE;
+    // [Metadados]: Resolução de identificadores relativos.
+    static uint16_t resolve_block_id(uint64_t key);
+    static uint64_t resolve_dict_id(uint64_t key);
+    static uint16_t relative_key(uint64_t key);
+    static constexpr uint64_t composed_key(uint16_t block_id, uint64_t dict_id);
+
+    // [Dados]: Posição do dicionário no arquivo de índices.
+    static uint64_t dict_offset(uint16_t block_id,uint64_t dict_id);
+
+    using Buffer = std::array<std::byte, DICTIONARY_SIZE>;
 
 private:
-    std::array<std::byte, INDEX_SIZE> buffer{};
+    // [Dados]: Imagem física do dicionário.
+    Buffer buffer{};
+    
+    uint16_t block_id;
+    uint64_t dict_id;
 
-    IndexHeader read_header() const;
-    void write_header(const IndexHeader& header);
-
-    Dictionary read_entry(uint16_t entry_id) const;
-    void write_entry(uint16_t entry_id, const Dictionary& entry);
-
-    uint64_t upper_bound_at(uint16_t entry_id) const;
+    static constexpr size_t mapping_offset(uint16_t position){
+        return static_cast<size_t>(position) * MAPPING_SIZE;
+    }
 
 public:
-    explicit Index(uint16_t index_id);
-    explicit Index(const std::array<std::byte, INDEX_SIZE>& raw_data);
+    explicit Dictionary(uint16_t block_id, uint64_t dict_id);
+    explicit Dictionary(uint16_t block_id, uint64_t dict_id, const Buffer& data);
 
-    uint16_t index_id() const;
-    uint16_t entry_count() const;
+    // [Acesso]: Leitura de metadados.
+    uint64_t composed_key() const;
+    uint16_t get_block_id() const;
+    uint64_t get_dict_id() const;
+    
+    bool is_empty() const;
+    bool is_occupied(uint16_t position) const;
+    
+    // [Mapas]: Operações internas no conteúdo da dicionário.
+    std::expected<Mapping, StorageError> 
+    read_mapping(uint16_t position) const;
 
-    std::expected<uint64_t, IndexError> find(uint64_t key) const;
-    std::expected<void, IndexError> insert(const Dictionary& entry);
+    std::expected<void, StorageError> 
+    write_mapping(uint16_t position, const Mapping& mapping);
 
-    bool remove(uint64_t upper_bound);
-    bool update(const Dictionary& entry);
+    // [Interface]: Operações fornecidas ao motor.
+    std::expected<void, StorageError> 
+    remove_mapping(uint64_t key, uint64_t page_id);
 
-    const std::array<std::byte, INDEX_SIZE>& raw_data() const {
-        return buffer;
-    }
+    std::expected<void, StorageError> 
+    insert_mapping(uint64_t key, uint64_t page_id);
+
+    bool update(uint16_t position, const Mapping& mapping);
+    std::expected<void, StorageError>
+    clear_mapping(uint16_t position);
+
+    const Buffer& raw_data() const;
 };

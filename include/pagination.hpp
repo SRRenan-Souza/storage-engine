@@ -3,152 +3,154 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <string>
 #include <expected>
+#include <string>
+
 #include "errors.hpp"
 
-/*  Compartimento
- *  Metadado que controla um registro armazenado na heap.
+/*
+ * Compartimento (Slot)
+ * Metadado que controla um registro armazenado na heap.
  *
- *  offset: posição inicial do registro na página.
- *  size: quantidade de bytes ocupados pelo registro.
+ * - offset: posição inicial do registro na página.
+ * - size: quantidade de bytes ocupados pelo registro.
  */
-struct Slot {
-    uint16_t offset;        
-    uint16_t size;          
+struct Slot{
+    uint16_t offset;
+    uint16_t size;
 
-    static constexpr uint16_t serialized_size() {
+    static constexpr uint16_t serialized_size(){
         return 2 * sizeof(uint16_t);
     }
 };
 
 
 /*
- *  Registro
- *  Representação lógica de um registro.
+ * Registro (Record)
+ * Representação lógica de um registro.
  *
- *  key: identificador único do registro.
- *  value: conteúdo variável, armazenado como UTF-8.
+ * - key: identificador único do registro.
+ * - value: conteúdo variável, armazenado como UTF-8.
+ * 
  */
-struct Record {
+struct Record{
     uint64_t key;
-    std::string value; 
+    std::string value;
 
-    size_t size() const {
+    size_t size() const{
         return sizeof(key) + value.size();
     }
 };
 
 
 /*
- *  Cabeçalho
- *  Metadados que descrevem o estado físico da página.
+ * Cabeçalho (PageHeader)
+ * Metadados que descrevem o estado físico da página.
  *
- *  page_id: identificador da página.
- *  free_end: início da região livre contígua, considerando o crescimento da heap.
- *  fragmention: espaço livre fragmentado pela página.
- *  slot_count: quantidade de Slots presentes na página.
+ * - page_id: identificador da página.
+ * - free_end: menor offset ocupado pela heap (fim do espaço livre contíguo).
+ * - fragmentation: bytes de registros removidos ainda presentes na heap.
+ * - slot_count: quantidade de Slots presentes na página.
+ * 
  */
-struct PageHeader {
+struct PageHeader{
     uint64_t page_id;
     uint16_t free_end;
-    uint16_t fragmention;
+    uint16_t fragmentation;
     uint16_t slot_count;
 
-    static constexpr uint16_t serialized_size() {
+    static constexpr uint16_t serialized_size(){
         return sizeof(uint64_t) + 3 * sizeof(uint16_t);
     }
 };
 
 
-
 /*
- *  Página
- *  Representação de uma página física de tamanho fixo.
+ * Página (Page)
+ * Representação lógica de uma página de tamanho fixo.
  *
- *  Layout:
- *  [PageHeader][Slots ...][Espaço livre][Records ...]
+ * Layout:
+ * [PageHeader][Slots ...][Espaço livre][... Records]
  *
- *  Os compartimentos são mantidos ordenados por chave, enquanto os
- *  registros são armazenados desordenadamente na heap da página.
+ * - Os Slots crescem para cima, logo após o cabeçalho, 
+ *   e são mantidos ordenados por chave. 
+ * 
+ * - Os registros crescem para baixo, a partir do
+ *   fim da página, formando uma heap interna.
+ * 
  */
-class Page {
+class Page{
 public:
-    // Layout do cabeçalho.
-    static constexpr size_t PAGE_ID_OFFSET = 0;
-    static constexpr size_t FREE_END_OFFSET = 8;
+    // [Dados]: Deslocamentos dos cabeçalhos.
+    static constexpr size_t PAGE_ID_OFFSET     = 0;
+    static constexpr size_t FREE_END_OFFSET    = 8;
     static constexpr size_t FRAGMENTION_OFFSET = 10;
-    static constexpr size_t SLOT_COUNT_OFFSET = 12;
+    static constexpr size_t SLOT_COUNT_OFFSET  = 12;
 
-    // Tamanhos físicos.
-    static constexpr uint16_t PAGE_SIZE = 8192;
+    // [Dados]: Tamanhos físicos das estruturas.
+    static constexpr uint16_t PAGE_SIZE   = 8192;
     static constexpr uint16_t HEADER_SIZE = PageHeader::serialized_size();
-    static constexpr uint16_t SLOT_SIZE = Slot::serialized_size();
+    static constexpr uint16_t SLOT_SIZE   = Slot::serialized_size();
 
-    // Máximo de compartimentos.
-    static constexpr uint16_t MAX_SLOTS =
-        (PAGE_SIZE - HEADER_SIZE) / (SLOT_SIZE + sizeof(uint64_t));
+    static uint64_t page_offset(uint64_t page_id);
+
+    using Buffer = std::array<std::byte, PAGE_SIZE>;
 
 private:
-    // Imagem física da página.
-    std::array<std::byte, PAGE_SIZE> buffer{};
+    // [Dados]: Imagem física da página.
+    Buffer buffer{};
 
+    // [Acesso]: Manipulação do cabeçalho.
     PageHeader read_header() const;
     void write_header(const PageHeader& header);
 
+    // [Acesso]: Manipulação dos compartimentos.
     Slot read_slot(uint16_t slot_id) const;
     void write_slot(uint16_t slot_id, const Slot& slot);
 
-    uint64_t key_at(uint16_t slot_id) const;
+    uint64_t get_key(uint16_t slot_id) const;
 
-    uint16_t allocate_record(const Record& record);
-    uint16_t allocate_slot(const Record& record);
+    // [Registros]: Operações internas no conteúdo da página.
+    std::expected<uint16_t, StorageError>
+    find_record(uint64_t key) const;
+
+    std::expected<Record, StorageError>
+    read_record(uint16_t slot_id) const;
+
+    std::expected<void, StorageError>
+    remove_slot(uint16_t slot_id);
+
+    // [Alocação]: Materialização física do conteúdo da página.
+    void allocate_slot(const Record& record);
 
 public:
     explicit Page(uint64_t page_id);
-    explicit Page(const std::array<std::byte, PAGE_SIZE>& raw_data);
+    explicit Page(const Buffer& data);
 
-    uint64_t page_id() const;
-    uint64_t min_key() const;
-    uint64_t max_key() const;
+    // [Acesso]: Leitura de metadados.
+    bool is_empty() const;
+    uint64_t get_page_id() const;
+    uint16_t get_slot_count() const;
 
+    uint64_t get_min_key() const;
+    uint64_t get_max_key() const;
+
+    // [Controle]: Espaço disponível na página.
     uint16_t available_space() const;
     uint16_t contiguous_space() const;
 
-    std::expected<uint16_t, PageError> find(uint64_t key) const;
-    std::expected<uint16_t, PageError> insert(const Record& record);
-    bool read(uint16_t slot_id, Record& record) const;
-    bool remove(uint16_t slot_id);
+    // [Interface]: Operações fornecidas ao motor.
+    std::expected<Record, StorageError>
+    get_record(uint64_t key) const;
 
+    std::expected<void, StorageError>
+    insert_record(const Record& record);
+
+    std::expected<void, StorageError>
+    remove_record(uint64_t key);
+
+    // [Limpeza]: Desfragmentação interna da página.
     void compact();
 
-    // Acesso à imagem física para persistência.
-    const std::array<std::byte, PAGE_SIZE>& raw_data() const {
-        return buffer;
-    }
-};
-
-
-
-/*
- *  SerialPage
- *  Descritor de uma cadeia de páginas físicas contíguas.
- *
- *  key: identificador único do registro.
- *  id: identificador da primeira página da cadeia.
- *  size: quantidade de bytes ocupados pelo registro.
- *  page_count: quantidade total de páginas na cadeia.
- *
- *  Não representa uma página física, apenas um descritor para
- *  registros que não cabem em uma única página.
- */
-struct SerialPage {
-    uint64_t key;
-    uint64_t id;
-    uint64_t size;
-    uint32_t page_count;
-
-    static constexpr uint16_t serialized_size() {
-        return 3 * sizeof(uint64_t) + sizeof(uint32_t);
-    }
+    const Buffer& raw_data() const;
 };

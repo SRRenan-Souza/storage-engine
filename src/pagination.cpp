@@ -1,253 +1,239 @@
+#include <algorithm>
+#include <cstddef>
+#include <cstring>
+#include <utility>
 #include "pagination.hpp"
 #include "binary-utils.hpp"
 
 
-/*  Construtor
- *  Cria uma página vazia, inicializando seu cabeçalho
- *  com o identificador da página, o início da heap,
- *  fragmentação nula e nenhum Slot registrado.
+/*
+ *  Auxiliar
+ *  Posição do Slot em bytes dentro da página.
+ */
+static constexpr std::size_t slot_position(std::size_t slot_id){
+    return Page::HEADER_SIZE + slot_id * Page::SLOT_SIZE;
+}
+
+
+/*
+ *  Construtor
+ *  Cria uma página vazia.
  */
 Page::Page(uint64_t page_id){
     write_header(PageHeader{page_id, PAGE_SIZE, 0, 0});
 }
 
 
-/*  Construtor
- *  Reconstrói uma página a partir de sua imagem binária,
- *  preservando integralmente os dados recebidos.
+/*
+ *  Construtor
+ *  Reconstrói uma página a partir de sua imagem binária.
  */
-Page::Page(const std::array<std::byte, PAGE_SIZE>& raw_data)
-    : buffer(raw_data) {}
+Page::Page(const Buffer& data)
+    : buffer(data){}
 
 
-/*  Leitura
- *  Recupera os metadados do cabeçalho a partir dos campos binários.
+/*
+ *  Leitura
+ *  Recupera os metadados do cabeçalho.
  */
-PageHeader Page::read_header() const {
+PageHeader Page::read_header() const{
     PageHeader header{};
 
     header.page_id     = load_value<uint64_t>(buffer.data() + PAGE_ID_OFFSET);
     header.free_end    = load_value<uint16_t>(buffer.data() + FREE_END_OFFSET);
-    header.fragmention = load_value<uint16_t>(buffer.data() + FRAGMENTION_OFFSET);
+    header.fragmentation = load_value<uint16_t>(buffer.data() + FRAGMENTION_OFFSET);
     header.slot_count  = load_value<uint16_t>(buffer.data() + SLOT_COUNT_OFFSET);
 
     return header;
 }
 
 
-/*  Escrita
- *  Persiste os metadados do cabeçalho nos respectivos campos binários.
+/*
+ *  Escrita
+ *  Persiste os metadados do cabeçalho.
  */
-void Page::write_header(const PageHeader& header) {
-    store_value(buffer.data() + PAGE_ID_OFFSET, header.page_id);
-    store_value(buffer.data() + FREE_END_OFFSET, header.free_end);
-    store_value(buffer.data() + FRAGMENTION_OFFSET, header.fragmention);
-    store_value(buffer.data() + SLOT_COUNT_OFFSET, header.slot_count);
+void Page::write_header(const PageHeader& header){
+    store_value(buffer.data() + PAGE_ID_OFFSET,     header.page_id);
+    store_value(buffer.data() + FREE_END_OFFSET,    header.free_end);
+    store_value(buffer.data() + FRAGMENTION_OFFSET, header.fragmentation);
+    store_value(buffer.data() + SLOT_COUNT_OFFSET,  header.slot_count);
 }
 
 
-
-/*  Leitura
- *  Recupera os metadados de um compartimento a partir de sua posição na página.
+/*
+ *  Leitura
+ *  Recupera os metadados de um Slot.
  */
-Slot Page::read_slot(uint16_t slot_id) const {
-    Slot slot{};
-    const std::size_t offset =
-        HEADER_SIZE + static_cast<std::size_t>(slot_id) * SLOT_SIZE;
+Slot Page::read_slot(uint16_t slot_id) const{
+    const std::size_t pos = slot_position(slot_id);
 
-    slot.offset = load_value<uint16_t>(buffer.data() + offset);
-    slot.size = load_value<uint16_t>(buffer.data() + offset + sizeof(uint16_t));
+    Slot slot{};
+    slot.offset = load_value<uint16_t>(buffer.data() + pos);
+    slot.size   = load_value<uint16_t>(buffer.data() + pos + sizeof(uint16_t));
 
     return slot;
 }
 
 
-/*  Escrita
- *  Atualiza os metadados de um compartimento no topo da página.
+/*
+ *  Escrita
+ *  Atualiza os metadados de um Slot.
  */
-void Page::write_slot(uint16_t slot_id, const Slot& slot) {
-    const std::size_t offset =
-        HEADER_SIZE + static_cast<std::size_t>(slot_id) * SLOT_SIZE;
+void Page::write_slot(uint16_t slot_id, const Slot& slot){
+    const std::size_t pos = slot_position(slot_id);
 
-    store_value(buffer.data() + offset, slot.offset);
-    store_value(buffer.data() + offset + sizeof(uint16_t), slot.size);
+    store_value(buffer.data() + pos, slot.offset);
+    store_value(buffer.data() + pos + sizeof(uint16_t), slot.size);
 }
 
 
-/*  Leitura
- *  Recupera a chave do registro apontado pelo compartimento informado.
+uint64_t Page::page_offset(uint64_t page_id){
+    return page_id * PAGE_SIZE;
+}
+
+
+/*
+ *  Leitura
+ *  Recupera a chave do registro apontado pelo Slot.
  */
-uint64_t Page::key_at(uint16_t slot_id) const {
+uint64_t Page::get_key(uint16_t slot_id) const{
     const Slot slot = read_slot(slot_id);
     return load_value<uint64_t>(buffer.data() + slot.offset);
 }
 
-
-/*  Acesso 
- *  Retorna o identificador persistido no cabeçalho da página.
+/*
+ *  Acesso
+ *  Retorna o identificador da página.
  */
-uint64_t Page::page_id() const {
+uint64_t Page::get_page_id() const{
     return read_header().page_id;
 }
 
-
-/*  Acesso
- *  Retorna a menor chave armazenada.
- *  Como os compartimentos são ordenados por chave, corresponde à chave do topo.
- *  Retorna zero quando a página está vazia.
+/*
+ *  Acesso
+ *  Retorna o quantidade de Slots.
  */
-uint64_t Page::min_key() const {
-    const PageHeader header = read_header();
-    if (header.slot_count == 0)
-        return 0;
-
-    return key_at(0);
+uint16_t Page::get_slot_count() const{
+    return read_header().slot_count;
 }
 
 
-/*  Acesso
- *  Retorna a maior chave armazenada.
- *  Como os compartimentos são ordenados por chave, corresponde à chave da base.
- *  Retorna zero quando a página está vazia.
- */
-uint64_t Page::max_key() const {
-    const PageHeader header = read_header();
-    if (header.slot_count == 0)
-        return 0;
 
-    return key_at(static_cast<uint16_t>(header.slot_count - 1));
+/* Mudar isso */
+bool Page::is_empty() const{
+    return read_header().slot_count == 0;
 }
 
 
-/*  Controle 
- *  Calcula o espaço livre contíguo entre na página desconsiderando fragmentação.
- */
-uint16_t Page::contiguous_space() const {
-    const PageHeader header = read_header();
-    const std::size_t free_start =
-        HEADER_SIZE + static_cast<std::size_t>(header.slot_count) * SLOT_SIZE;
 
-    if (header.free_end < free_start)
+
+uint64_t Page::get_min_key() const{
+    const uint16_t count = get_slot_count();
+    
+    if (count == 0)
         return 0;
 
+    return get_key(0);
+}
+
+
+uint64_t Page::get_max_key() const{
+    const uint16_t count = get_slot_count();
+
+    if (count == 0)
+        return 0;
+
+    return get_key(count - 1);
+}
+
+
+/*
+ *  Controle
+ *  Calcula o espaço livre contíguos dentro da página.
+ * 
+ * [PageHeader][Slots ...][Espaço livre][Records... ]
+ *                       ^             ^
+ *                  Free_start      free_end
+ * 
+ *  - free_start = posição do último Slot na página.
+ *  - free_end   = posição do primeiro registro na página.
+ */
+uint16_t Page::contiguous_space() const{
+    const PageHeader header = read_header();
+    const std::size_t free_start = slot_position(header.slot_count);
+    if (header.free_end < free_start) return 0;
     return static_cast<uint16_t>(header.free_end - free_start);
 }
 
 
-/*  Controle
- *  Calcula o espaço livre total da página, somando o espaço
- *  contíguo disponível aos espaços fragmentados recuperáveis.
+/*
+ *  Controle
+ *  Calcula o espaço livre total (contíguo + fragmentado).
  */
-uint16_t Page::available_space() const {
-    const PageHeader header = read_header();
-    return static_cast<uint16_t>(contiguous_space() + header.fragmention);
+uint16_t Page::available_space() const{
+    return static_cast<uint16_t>(
+        contiguous_space() + read_header().fragmentation
+    );
 }
 
 
-/*  Busca 
- *  Localiza a posição de uma chave através dos compartimentos utilizando
- *  busca binária, aproveitando a ordenação natural dos registros.
+/*
+ *  Busca
+ *  Localiza uma chave através dos Slots ordenados.
  */
-std::expected<uint16_t, PageError> Page::find(uint64_t key) const {
-    auto header = read_header();
+std::expected<uint16_t, StorageError>
+Page::find_record(uint64_t key) const{
+    const uint16_t count = get_slot_count();
 
-    std::size_t position = lower_bound_index(
-        header.slot_count,
-        key,
-        [this](std::size_t i) {
-            return key_at(static_cast<uint16_t>(i));
+    // Busca binária no conjunto de Slots.
+    const std::size_t position = lower_bound_index(
+        count, key,
+        [this](std::size_t i){
+            return get_key(static_cast<uint16_t>(i));
         }
     );
 
-    if (position >= header.slot_count)
-        return std::unexpected(PageError::RECORD_NOT_FOUND);
-
-    if (key_at(static_cast<uint16_t>(position)) != key)
-        return std::unexpected(PageError::RECORD_NOT_FOUND);
+    // Verifica se o registro foi localizado.
+    if (position >= count ||
+        get_key(static_cast<uint16_t>(position)) != key)
+        return std::unexpected(StorageError::RECORD_NOT_FOUND);
 
     return static_cast<uint16_t>(position);
 }
 
 
-/*  Remoção
- *  Remove um compartimento, reorganizando os seguintes para preservar a ordenação.
- *
- *  Os registros removidos não são deslocados imediatamente.
- *  Seu espaço é contabilizado como fragmentação para recuperação posterior.
+/*
+ *  Leitura
+ *  Reconstrói um registro a partir de seu Slot.
  */
-bool Page::remove(uint16_t slot_id) {
-    PageHeader header = read_header();
-
-    if (slot_id >= header.slot_count)
-        return false;
-
-    const Slot removed = read_slot(slot_id);
-    header.fragmention =
-        static_cast<uint16_t>(header.fragmention + removed.size);
-
-    for (uint16_t i = slot_id; i + 1 < header.slot_count; ++i)
-        write_slot(i, read_slot(static_cast<uint16_t>(i + 1)));
-
-    --header.slot_count;
-    write_header(header);
-
-    return true;
-}
-
-
-/*  Inserção
- *  Verifica os limites físicos da página e a disponibilidade
- *  de espaço antes de inserir um registro.
- *
- *  Quando o espaço contíguo é insuficiente, mas o espaço total 
- *  é suficiente, realiza a compactação da página antes de prosseguir.
- */
-std::expected<uint16_t, PageError> Page::insert(const Record& record) {
-    const std::size_t record_size = record.size();
-    const std::size_t required_space = record_size + SLOT_SIZE;
-
-    if (record_size > PAGE_SIZE - HEADER_SIZE - SLOT_SIZE)
-        return std::unexpected(PageError::LARGE_RECORD);
-
-    const PageHeader header = read_header();
-    if (header.slot_count >= MAX_SLOTS)
-        return std::unexpected(PageError::PAGE_FULL);
-
-    if (contiguous_space() < required_space) {
-        if (available_space() < required_space)
-            return std::unexpected(PageError::PAGE_FULL);
-
-        compact();
-    }
-
-    return allocate_slot(record);
-}
-
-
-/*  Leitura
- *  Recupera um registro a partir de sua posição nos compartimentos.
- *
- *  Valida os limites do compartimento e da região ocupada pelo registro
- *  antes de reconstruir sua chave e seu valor.
- */
-bool Page::read(uint16_t slot_id, Record& record) const {
+std::expected<Record, StorageError>
+Page::read_record(uint16_t slot_id) const{
     const PageHeader header = read_header();
 
     if (slot_id >= header.slot_count)
-        return false;
+        return std::unexpected(StorageError::RECORD_NOT_FOUND);
 
     const Slot slot = read_slot(slot_id);
 
-    if (slot.size < sizeof(uint64_t))
-        return false;
+    // Registros contém uma chave e um valor mínimo. 
+    if (slot.size <= sizeof(uint64_t))
+        return std::unexpected(StorageError::INVALID_RECORD);
 
+    // Ponteiro inválido para uma região sem registros.
     if (slot.offset < header.free_end ||
         static_cast<std::size_t>(slot.offset) + slot.size > PAGE_SIZE)
-        return false;
+        return std::unexpected(StorageError::INVALID_RECORD);
 
-    std::memcpy(&record.key, buffer.data() + slot.offset, sizeof(record.key));
+    Record record{};
+
+    std::memcpy(
+        &record.key,
+        buffer.data() + slot.offset,
+        sizeof(record.key)
+    );
 
     const std::size_t value_size = slot.size - sizeof(record.key);
+
     record.value.assign(
         reinterpret_cast<const char*>(
             buffer.data() + slot.offset + sizeof(record.key)
@@ -255,22 +241,93 @@ bool Page::read(uint16_t slot_id, Record& record) const {
         value_size
     );
 
-    return true;
+    return record;
 }
 
 
-/*  Alocação
- *  Armazena o registro na heap.
- *  Retorna o deslocamento inicial do registro armazenado.
+/*
+ *  Interface
+ *  Recupera um registro a partir de sua chave.
  */
-uint16_t Page::allocate_record(const Record& record) {
+std::expected<Record, StorageError>
+Page::get_record(uint64_t key) const{
+    auto slot = find_record(key);
+
+    if (!slot)
+        return std::unexpected(slot.error());
+
+    return read_record(*slot);
+}
+
+
+/*
+ *  Remoção
+ *  Remove um Slot, preservando a ordenação.
+ *
+ *  - O espaço antes ocupado pelo registro na heap é contabilizado 
+ *   como fragmentação, para recuperação posterior por compactação.
+ */
+std::expected<void, StorageError>
+Page::remove_slot(uint16_t slot_id){
     PageHeader header = read_header();
+
+    if (slot_id >= header.slot_count)
+        return std::unexpected(StorageError::RECORD_NOT_FOUND);
+
+    header.fragmentation = static_cast<uint16_t>(
+        header.fragmentation + read_slot(slot_id).size
+    );
+
+    // Desloca os Slots seguintes uma posição para cima.
+    std::memmove(
+        buffer.data() + slot_position(slot_id),
+        buffer.data() + slot_position(slot_id + 1),
+        (header.slot_count - slot_id - 1) * SLOT_SIZE
+    );
+
+    --header.slot_count;
+    write_header(header);
+
+    return {};
+}
+
+
+/*
+ *  Interface
+ *  Remove um registro a partir de sua chave.
+ */
+std::expected<void, StorageError>
+Page::remove_record(uint64_t key){
+    auto slot = find_record(key);
+
+    if (!slot)
+        return std::unexpected(slot.error());
+
+    return remove_slot(*slot);
+}
+
+
+/*
+ *  Alocação
+ *  Grava o registro na heap e insere o Slot na posição ordenada.
+ */
+void Page::allocate_slot(const Record& record){
+    PageHeader header = read_header();
+
+    const std::size_t position = lower_bound_index(
+        header.slot_count,
+        record.key,
+        [this](std::size_t i){
+            return get_key(static_cast<uint16_t>(i));
+        }
+    );
+
     const uint16_t record_size = static_cast<uint16_t>(record.size());
-    const uint16_t offset = static_cast<uint16_t>(header.free_end - record_size);
+    const uint16_t offset      = static_cast<uint16_t>(header.free_end - record_size);
 
     std::memcpy(buffer.data() + offset, &record.key, sizeof(record.key));
 
-    if (!record.value.empty()) {
+    if (!record.value.empty()){
         std::memcpy(
             buffer.data() + offset + sizeof(record.key),
             record.value.data(),
@@ -278,97 +335,97 @@ uint16_t Page::allocate_record(const Record& record) {
         );
     }
 
-    return offset;
-}
-
-
-/*  Alocação
- *  Encontra a posição ordenada do novo registro e
- *  insere um novo Slot, deslocando os seguintes.
- */
-uint16_t Page::allocate_slot(const Record& record) {
-    PageHeader header = read_header();
-
-    const std::size_t position = lower_bound_index(
-        header.slot_count,
-        record.key,
-        [this](std::size_t index) {
-            return key_at(static_cast<uint16_t>(index));
-        }
+    // Abre espaço na região de Slots para gravar um novo.
+    std::memmove(
+        buffer.data() + slot_position(position + 1),
+        buffer.data() + slot_position(position),
+        (header.slot_count - position) * SLOT_SIZE
     );
 
-    const uint16_t offset = allocate_record(record);
-    const uint16_t record_size = static_cast<uint16_t>(record.size());
+    write_slot(static_cast<uint16_t>(position), Slot{offset, record_size});
 
-    for (std::size_t i = header.slot_count; i > position; --i) {
-        write_slot(
-            static_cast<uint16_t>(i),
-            read_slot(static_cast<uint16_t>(i - 1))
-        );
-    }
-
-    write_slot(
-        static_cast<uint16_t>(position),
-        Slot{offset, record_size}
-    );
-
-    header.free_end = static_cast<uint16_t>(header.free_end - record_size);
+    header.free_end = offset;
     ++header.slot_count;
     write_header(header);
-
-    return static_cast<uint16_t>(position);
 }
 
 
-/*  Compactação
- *  Reorganiza os registros na heap para eliminar espaços
- *  fragmentados, preservando a ordem dos Slots e dos demais registros.
- *
- *  Ao final, atualiza o limite da heap e zera a fragmentação acumulada.
+/*
+ *  Compactação
+ *  Reagrupa os registros no fim da página, eliminando a fragmentação.
  */
-void Page::compact() {
-    const PageHeader old_header = read_header();
-    std::array<std::byte, PAGE_SIZE> compacted{};
+void Page::compact(){
+    const Buffer old = buffer;
+    PageHeader header = read_header();
 
-    // Preserva o cabeçalho e a tabela de Slots.
-    std::memcpy(compacted.data(), buffer.data(), HEADER_SIZE);
-
-    const std::size_t slots_bytes =
-        static_cast<std::size_t>(old_header.slot_count) * SLOT_SIZE;
-    if (slots_bytes > 0) {
-        std::memcpy(
-            compacted.data() + HEADER_SIZE,
-            buffer.data() + HEADER_SIZE,
-            slots_bytes
-        );
-    }
-
+    // Reinicia a pilha de registros.
     uint16_t new_free_end = PAGE_SIZE;
 
-    for (uint16_t i = 0; i < old_header.slot_count; ++i) {
-        Slot slot = read_slot(i);
+    for (uint16_t i = 0; i < header.slot_count; ++i){
+        const Slot slot = read_slot(i);
+
+        // Para cada registro apontado pelo Slot, empilha no fim da página.
         new_free_end = static_cast<uint16_t>(new_free_end - slot.size);
 
         std::memcpy(
-            compacted.data() + new_free_end,
-            buffer.data() + slot.offset,
+            buffer.data() + new_free_end,
+            old.data() + slot.offset,
             slot.size
         );
 
-        const std::size_t slot_offset =
-            HEADER_SIZE + static_cast<std::size_t>(i) * SLOT_SIZE;
-
-        store_value(compacted.data() + slot_offset, new_free_end);
-        store_value(
-            compacted.data() + slot_offset + sizeof(uint16_t),
-            slot.size
-        );
+        // Atualiza aas informações no Slot.
+        write_slot(i, Slot{new_free_end, slot.size});
     }
 
-    buffer.swap(compacted);
+    header.free_end    = new_free_end;
+    header.fragmentation = 0;
+    write_header(header);
+}
 
-    PageHeader new_header = old_header;
-    new_header.free_end = new_free_end;
-    new_header.fragmention = 0;
-    write_header(new_header);
+
+/*
+ *  Interface
+ *  Insere um novo registro ou substitui um existente.
+ */
+std::expected<void, StorageError>
+Page::insert_record(const Record& record){
+    const std::size_t record_size = record.size();
+
+    // Verifica se o registro é maior do que a página.
+    if (record_size > PAGE_SIZE - HEADER_SIZE - SLOT_SIZE)
+        return std::unexpected(StorageError::LARGE_RECORD);
+
+    const std::size_t required_space = record_size + SLOT_SIZE;
+
+    // Substituição do registro antigo.
+    auto existing = find_record(record.key);
+
+    const std::size_t reclaimed = existing
+        ? read_slot(*existing).size + SLOT_SIZE : 0;
+
+    // Verifica se a página pode conter um novo registro.
+    if (available_space() + reclaimed < required_space)
+        return std::unexpected(StorageError::PAGE_FULL);
+
+    // Validação da remoção do Slot associado ao registro.
+    if (existing){
+        if (auto result = remove_slot(*existing); !result)
+            return result;}
+
+    // Verifica se é necessário compactar a página.
+    if (contiguous_space() < required_space)
+        compact();
+
+    allocate_slot(record);
+
+    return {};
+}
+
+
+/*
+ *  Acesso
+ *  Retorna a imagem física da página.
+ */
+const Page::Buffer& Page::raw_data() const{
+    return buffer;
 }
