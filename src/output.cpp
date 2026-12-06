@@ -1,42 +1,57 @@
-#include "output.hpp"
-#include "jsonl.hpp"
+#include <nlohmann/json.hpp>
+#include <exception>
 
-Output::Output(std::ostream& stream)
-    : stream(stream) {}
+#include "io/output.hpp"
 
-void Output::success(uint64_t id) {
-    jsonl::Json result{
-        {"id", id},
-        {"status", "ok"}
+namespace Output{
+
+
+Writer::Writer(std::ostream& stream)
+    : stream(stream){}
+
+    
+std::expected<void, Error>
+Writer::write(const Operation::Result& result){
+
+    nlohmann::json output{
+        {"id", result.id}
     };
 
-    jsonl::write(stream, result);
+    switch (result.status){
+
+        case Operation::Status::SUCCESS:
+            output["status"] = "ok";
+
+            if (result.value)
+                output["value"] = *result.value;
+
+            break;
+
+        case Operation::Status::NOT_FOUND:
+            output["status"] = "not_found";
+            break;
+
+        case Operation::Status::FAILURE:
+            output["status"] = "error";
+            output["error"] =
+                result.error.value_or("unknown_error");
+            break;
+    }
+
+    try{
+        stream << output.dump() << '\n';
+
+        if (!stream){
+            throw std::ios_base::failure(
+                "Falha de escrita dos resultados."
+            );
+        }
+    }
+    catch (const std::exception& exception){
+        return std::unexpected(Error{exception.what()});
+    }
+
+    return {};
 }
 
-void Output::success(uint64_t id, const std::string& value) {
-    jsonl::Json result{
-        {"id", id},
-        {"status", "ok"},
-        {"value", value}
-    };
-
-    jsonl::write(stream, result);
-}
-
-void Output::not_found(uint64_t id) {
-    jsonl::Json result{
-        {"id", id},
-        {"status", "not_found"}
-    };
-
-    jsonl::write(stream, result);
-}
-
-void Output::error(uint64_t id) {
-    jsonl::Json result{
-        {"id", id},
-        {"status", "error"}
-    };
-
-    jsonl::write(stream, result);
 }

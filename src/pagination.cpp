@@ -2,15 +2,17 @@
 #include <cstddef>
 #include <cstring>
 #include <utility>
-#include "pagination.hpp"
-#include "binary-utils.hpp"
 
+#include "meta/pagination.hpp"
+#include "utils/binary.hpp"
+
+namespace Engine{
 
 /*
  *  Auxiliar
  *  Posição do Slot em bytes dentro da página.
  */
-static constexpr std::size_t slot_position(std::size_t slot_id){
+static constexpr size_t slot_position(size_t slot_id){
     return Page::HEADER_SIZE + slot_id * Page::SLOT_SIZE;
 }
 
@@ -65,7 +67,7 @@ void Page::write_header(const PageHeader& header){
  *  Recupera os metadados de um Slot.
  */
 Slot Page::read_slot(uint16_t slot_id) const{
-    const std::size_t pos = slot_position(slot_id);
+    const size_t pos = slot_position(slot_id);
 
     Slot slot{};
     slot.offset = load_value<uint16_t>(buffer.data() + pos);
@@ -80,7 +82,7 @@ Slot Page::read_slot(uint16_t slot_id) const{
  *  Atualiza os metadados de um Slot.
  */
 void Page::write_slot(uint16_t slot_id, const Slot& slot){
-    const std::size_t pos = slot_position(slot_id);
+    const size_t pos = slot_position(slot_id);
 
     store_value(buffer.data() + pos, slot.offset);
     store_value(buffer.data() + pos + sizeof(uint16_t), slot.size);
@@ -119,6 +121,14 @@ uint16_t Page::get_slot_count() const{
 
 
 
+void Page::set_page_id(uint64_t page_id){
+    PageHeader header = read_header();
+    header.page_id = page_id;
+    write_header(header);
+}
+
+
+
 /* Mudar isso */
 bool Page::is_empty() const{
     return read_header().slot_count == 0;
@@ -127,7 +137,7 @@ bool Page::is_empty() const{
 
 
 
-uint64_t Page::get_min_key() const{
+uint64_t Page::min_key() const{
     const uint16_t count = get_slot_count();
     
     if (count == 0)
@@ -137,7 +147,7 @@ uint64_t Page::get_min_key() const{
 }
 
 
-uint64_t Page::get_max_key() const{
+uint64_t Page::max_key() const{
     const uint16_t count = get_slot_count();
 
     if (count == 0)
@@ -160,7 +170,7 @@ uint64_t Page::get_max_key() const{
  */
 uint16_t Page::contiguous_space() const{
     const PageHeader header = read_header();
-    const std::size_t free_start = slot_position(header.slot_count);
+    const size_t free_start = slot_position(header.slot_count);
     if (header.free_end < free_start) return 0;
     return static_cast<uint16_t>(header.free_end - free_start);
 }
@@ -181,14 +191,14 @@ uint16_t Page::available_space() const{
  *  Busca
  *  Localiza uma chave através dos Slots ordenados.
  */
-std::expected<uint16_t, StorageError>
+std::expected<uint16_t, Error>
 Page::find_record(uint64_t key) const{
     const uint16_t count = get_slot_count();
 
     // Busca binária no conjunto de Slots.
-    const std::size_t position = lower_bound_index(
+    const size_t position = lower_bound_index(
         count, key,
-        [this](std::size_t i){
+        [this](size_t i){
             return get_key(static_cast<uint16_t>(i));
         }
     );
@@ -196,7 +206,7 @@ Page::find_record(uint64_t key) const{
     // Verifica se o registro foi localizado.
     if (position >= count ||
         get_key(static_cast<uint16_t>(position)) != key)
-        return std::unexpected(StorageError::RECORD_NOT_FOUND);
+        return std::unexpected(Error::RECORD_NOT_FOUND);
 
     return static_cast<uint16_t>(position);
 }
@@ -206,23 +216,23 @@ Page::find_record(uint64_t key) const{
  *  Leitura
  *  Reconstrói um registro a partir de seu Slot.
  */
-std::expected<Record, StorageError>
+std::expected<Record, Error>
 Page::read_record(uint16_t slot_id) const{
     const PageHeader header = read_header();
 
     if (slot_id >= header.slot_count)
-        return std::unexpected(StorageError::RECORD_NOT_FOUND);
+        return std::unexpected(Error::RECORD_NOT_FOUND);
 
     const Slot slot = read_slot(slot_id);
 
     // Registros contém uma chave e um valor mínimo. 
     if (slot.size <= sizeof(uint64_t))
-        return std::unexpected(StorageError::INVALID_RECORD);
+        return std::unexpected(Error::INVALID_RECORD);
 
     // Ponteiro inválido para uma região sem registros.
     if (slot.offset < header.free_end ||
-        static_cast<std::size_t>(slot.offset) + slot.size > PAGE_SIZE)
-        return std::unexpected(StorageError::INVALID_RECORD);
+        static_cast<size_t>(slot.offset) + slot.size > PAGE_SIZE)
+        return std::unexpected(Error::INVALID_RECORD);
 
     Record record{};
 
@@ -232,7 +242,7 @@ Page::read_record(uint16_t slot_id) const{
         sizeof(record.key)
     );
 
-    const std::size_t value_size = slot.size - sizeof(record.key);
+    const size_t value_size = slot.size - sizeof(record.key);
 
     record.value.assign(
         reinterpret_cast<const char*>(
@@ -245,67 +255,6 @@ Page::read_record(uint16_t slot_id) const{
 }
 
 
-/*
- *  Interface
- *  Recupera um registro a partir de sua chave.
- */
-std::expected<Record, StorageError>
-Page::get_record(uint64_t key) const{
-    auto slot = find_record(key);
-
-    if (!slot)
-        return std::unexpected(slot.error());
-
-    return read_record(*slot);
-}
-
-
-/*
- *  Remoção
- *  Remove um Slot, preservando a ordenação.
- *
- *  - O espaço antes ocupado pelo registro na heap é contabilizado 
- *   como fragmentação, para recuperação posterior por compactação.
- */
-std::expected<void, StorageError>
-Page::remove_slot(uint16_t slot_id){
-    PageHeader header = read_header();
-
-    if (slot_id >= header.slot_count)
-        return std::unexpected(StorageError::RECORD_NOT_FOUND);
-
-    header.fragmentation = static_cast<uint16_t>(
-        header.fragmentation + read_slot(slot_id).size
-    );
-
-    // Desloca os Slots seguintes uma posição para cima.
-    std::memmove(
-        buffer.data() + slot_position(slot_id),
-        buffer.data() + slot_position(slot_id + 1),
-        (header.slot_count - slot_id - 1) * SLOT_SIZE
-    );
-
-    --header.slot_count;
-    write_header(header);
-
-    return {};
-}
-
-
-/*
- *  Interface
- *  Remove um registro a partir de sua chave.
- */
-std::expected<void, StorageError>
-Page::remove_record(uint64_t key){
-    auto slot = find_record(key);
-
-    if (!slot)
-        return std::unexpected(slot.error());
-
-    return remove_slot(*slot);
-}
-
 
 /*
  *  Alocação
@@ -314,10 +263,10 @@ Page::remove_record(uint64_t key){
 void Page::allocate_slot(const Record& record){
     PageHeader header = read_header();
 
-    const std::size_t position = lower_bound_index(
+    const size_t position = lower_bound_index(
         header.slot_count,
         record.key,
-        [this](std::size_t i){
+        [this](size_t i){
             return get_key(static_cast<uint16_t>(i));
         }
     );
@@ -348,6 +297,223 @@ void Page::allocate_slot(const Record& record){
     ++header.slot_count;
     write_header(header);
 }
+
+
+
+/*
+ *  Interface
+ *  Recupera um registro a partir de sua chave.
+ */
+std::expected<Record, Error>
+Page::get_record(uint64_t key) const{
+    auto slot = find_record(key);
+
+    if (!slot)
+        return std::unexpected(slot.error());
+
+    return read_record(*slot);
+}
+
+
+
+/*
+ *  Remoção
+ *  Remove um Slot, preservando a ordenação.
+ *
+ *  - Os bytes do registro removido são zerados imediatamente.
+ *  - O espaço liberado é contabilizado como fragmentação,
+ *    para recuperação posterior por compactação.
+ */
+std::expected<void, Error>
+Page::remove_slot(uint16_t slot_id){
+    PageHeader header = read_header();
+
+    if (slot_id >= header.slot_count)
+        return std::unexpected(Error::RECORD_NOT_FOUND);
+
+    const Slot slot = read_slot(slot_id);
+
+    // Zera imediatamente os bytes do registro removido.
+    std::memset(
+        buffer.data() + slot.offset,
+        0,
+        slot.size
+    );
+
+    // Contabiliza o espaço liberado como fragmentação.
+    header.fragmentation = static_cast<uint16_t>(
+        header.fragmentation + slot.size
+    );
+
+    // Desloca os Slots seguintes uma posição para cima.
+    std::memmove(
+        buffer.data() + slot_position(slot_id),
+        buffer.data() + slot_position(slot_id + 1),
+        (header.slot_count - slot_id - 1) * SLOT_SIZE
+    );
+
+    --header.slot_count;
+    write_header(header);
+
+    return {};
+}
+
+
+/*
+ *  Interface
+ *  Insere um novo registro ou substitui um existente.
+ */
+std::expected<void, Error>
+Page::insert_record(const Record& record){
+    const size_t record_size = record.size();
+
+    // Verifica se o registro é maior do que a página.
+    if (record_size > PAGE_SIZE - HEADER_SIZE - SLOT_SIZE)
+        return std::unexpected(Error::LARGE_RECORD);
+
+    const size_t required_space = record_size + SLOT_SIZE;
+
+    // Substituição do registro antigo.
+    auto existing = find_record(record.key);
+
+    const size_t reclaimed = existing
+        ? read_slot(*existing).size + SLOT_SIZE : 0;
+
+    // Verifica se a página pode conter um novo registro.
+    if (available_space() + reclaimed < required_space)
+        return std::unexpected(Error::PAGE_FULL);
+
+    // Validação da remoção do Slot associado ao registro.
+    if (existing){
+        if (auto result = remove_slot(*existing); !result)
+            return result;}
+
+    // Verifica se é necessário compactar a página.
+    if (contiguous_space() < required_space)
+        compact();
+
+    allocate_slot(record);
+
+    return {};
+}
+
+
+/*
+ *  Interface
+ *  Remove um registro a partir de sua chave.
+ */
+std::expected<void, Error>
+Page::remove_record(uint64_t key){
+    auto slot = find_record(key);
+
+    if (!slot)
+        return std::unexpected(slot.error());
+
+    return remove_slot(*slot);
+}
+
+
+/*
+ *  Divisão
+ *  Divide a página em duas, preservando a página original.
+ *
+ *  - A página original permanece com os registros de maiores chaves.
+ *  - A nova página recebe os registros de menores chaves.
+ *  - O corte busca equilibrar a ocupação efetiva, considerando
+ *    também o registro que provocou a divisão.
+ */
+std::expected<Page::Split, Error>
+Page::split(const Record& record) const{
+
+    const uint16_t count = get_slot_count();
+
+    if(count < 2)
+        return std::unexpected(Error::INVALID_PAGE);
+
+    const size_t record_size  = record.size() + SLOT_SIZE;
+    const size_t max_occupation =  PAGE_SIZE - HEADER_SIZE;
+
+    // Calcula a ocupação efetiva da página.
+    size_t effective_occupation = 0;
+
+    for(uint16_t i = 0; i < count; ++i){
+        const Slot slot = read_slot(i);
+        effective_occupation += slot.size + SLOT_SIZE;
+    }
+
+    // Localiza o ponto de corte mais adequado.
+    size_t current_occupation = 0;
+    size_t best_difference = max_occupation;
+    uint16_t    split_position = 0;
+
+    for(uint16_t i = 0; i < count - 1; ++i){
+        const Slot slot = read_slot(i);
+        current_occupation += slot.size + SLOT_SIZE;
+
+        const size_t lower_occupation =
+            current_occupation +
+            (record.key <= get_key(i) ? record_size : 0);
+
+        const size_t upper_occupation =
+            effective_occupation - current_occupation +
+            (record.key > get_key(i) ? record_size : 0);
+
+        if(lower_occupation <= max_occupation &&
+        upper_occupation <= max_occupation){
+
+            const size_t difference =
+                lower_occupation > upper_occupation
+                ? lower_occupation - upper_occupation
+                : upper_occupation - lower_occupation;
+
+            if(difference < best_difference){
+                best_difference = difference;
+                split_position = i + 1;
+            }
+        }
+    }
+
+    if(split_position == 0)
+        return std::unexpected(Error::INVALID_PAGE);
+
+    // Cria as duas cópias.
+    Page original(*this);
+    Page split_page(0);
+
+    // Transfere o intervalo inferior para a nova página.
+    for(uint16_t i = 0; i < split_position; ++i){
+
+        auto record = original.read_record(0);
+        if(!record)
+            return std::unexpected(record.error());
+
+        if(auto result = split_page.insert_record(*record); !result)
+            return std::unexpected(result.error());
+
+        if(auto result = original.remove_record(record->key); !result)
+            return std::unexpected(result.error());
+    }
+
+    // Insere o registro que provocou a divisão.
+    Page& target_page =
+        record.key 
+        <= split_page.max_key()
+        ? split_page
+        : original;
+
+    if(auto result = target_page.insert_record(record); !result)
+        return std::unexpected(result.error());
+
+    // Elimina a fragmentação deixada pelas remoções.
+    original.compact();
+    split_page.compact();
+
+    return Split{
+        std::move(original),
+        std::move(split_page)
+    };
+}
+
 
 
 /*
@@ -383,43 +549,6 @@ void Page::compact(){
 }
 
 
-/*
- *  Interface
- *  Insere um novo registro ou substitui um existente.
- */
-std::expected<void, StorageError>
-Page::insert_record(const Record& record){
-    const std::size_t record_size = record.size();
-
-    // Verifica se o registro é maior do que a página.
-    if (record_size > PAGE_SIZE - HEADER_SIZE - SLOT_SIZE)
-        return std::unexpected(StorageError::LARGE_RECORD);
-
-    const std::size_t required_space = record_size + SLOT_SIZE;
-
-    // Substituição do registro antigo.
-    auto existing = find_record(record.key);
-
-    const std::size_t reclaimed = existing
-        ? read_slot(*existing).size + SLOT_SIZE : 0;
-
-    // Verifica se a página pode conter um novo registro.
-    if (available_space() + reclaimed < required_space)
-        return std::unexpected(StorageError::PAGE_FULL);
-
-    // Validação da remoção do Slot associado ao registro.
-    if (existing){
-        if (auto result = remove_slot(*existing); !result)
-            return result;}
-
-    // Verifica se é necessário compactar a página.
-    if (contiguous_space() < required_space)
-        compact();
-
-    allocate_slot(record);
-
-    return {};
-}
 
 
 /*
@@ -428,4 +557,6 @@ Page::insert_record(const Record& record){
  */
 const Page::Buffer& Page::raw_data() const{
     return buffer;
+}
+
 }

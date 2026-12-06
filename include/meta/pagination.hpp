@@ -5,8 +5,11 @@
 #include <cstdint>
 #include <expected>
 #include <string>
+#include <utility>
 
-#include "errors.hpp"
+#include "error/failures.hpp"
+
+namespace Engine{
 
 /*
  * Compartimento (Slot)
@@ -89,13 +92,16 @@ public:
 
     // [Dados]: Tamanhos físicos das estruturas.
     static constexpr uint16_t PAGE_SIZE   = 8192;
+    static constexpr uint8_t PAGE_BITS    = 50;
     static constexpr uint16_t HEADER_SIZE = PageHeader::serialized_size();
     static constexpr uint16_t SLOT_SIZE   = Slot::serialized_size();
+
 
     static uint64_t page_offset(uint64_t page_id);
 
     using Buffer = std::array<std::byte, PAGE_SIZE>;
-
+    using Split = std::pair<Page, Page>;
+    
 private:
     // [Dados]: Imagem física da página.
     Buffer buffer{};
@@ -111,13 +117,13 @@ private:
     uint64_t get_key(uint16_t slot_id) const;
 
     // [Registros]: Operações internas no conteúdo da página.
-    std::expected<uint16_t, StorageError>
+    std::expected<uint16_t, Error>
     find_record(uint64_t key) const;
 
-    std::expected<Record, StorageError>
+    std::expected<Record, Error>
     read_record(uint16_t slot_id) const;
 
-    std::expected<void, StorageError>
+    std::expected<void, Error>
     remove_slot(uint16_t slot_id);
 
     // [Alocação]: Materialização física do conteúdo da página.
@@ -131,26 +137,31 @@ public:
     bool is_empty() const;
     uint64_t get_page_id() const;
     uint16_t get_slot_count() const;
+    void set_page_id(uint64_t page_id);
 
-    uint64_t get_min_key() const;
-    uint64_t get_max_key() const;
+    uint64_t min_key() const;
+    uint64_t max_key() const;
 
     // [Controle]: Espaço disponível na página.
     uint16_t available_space() const;
     uint16_t contiguous_space() const;
 
     // [Interface]: Operações fornecidas ao motor.
-    std::expected<Record, StorageError>
+    std::expected<Record, Error>
     get_record(uint64_t key) const;
 
-    std::expected<void, StorageError>
+    std::expected<void, Error>
     insert_record(const Record& record);
 
-    std::expected<void, StorageError>
+    std::expected<void, Error>
     remove_record(uint64_t key);
+
+    std::expected<Split, Error> split(const Record& record) const;
 
     // [Limpeza]: Desfragmentação interna da página.
     void compact();
 
     const Buffer& raw_data() const;
 };
+
+}

@@ -1,108 +1,182 @@
-#include <cstdint>
-#include <fstream>
 #include <iostream>
-#include <string>
+#include <fstream>
 
-#include "storage.hpp"
-#include "output.hpp"
-#include "jsonl.hpp"
+#include "arch/storage.hpp"
+#include "io/operation.hpp"
+#include "io/workload.hpp"
+#include "io/output.hpp"
+#include "io/parser.hpp"
+
+#include "error/diagnostics.hpp"
+#include "error/failures.hpp"
 
 
-int main(){
-    const std::string directory = "data";
-    const std::string workload = "data/input/workload.jsonl";
-    const std::string results = "data/output/results.jsonl";
+int main(int argc, char* argv[]){
+    auto arguments = parse_arguments(argc, argv);
 
-    std::ifstream input(workload);
+    if (!arguments){
+        std::cerr
+            << "Uso: ./run.sh --data-dir CAMINHO "
+            << "--input CAMINHO --output CAMINHO\n";
+        return 1;
+    }
+    const auto& [directory, workload_path, results_path] = *arguments;
 
-    if (!input) {
-        std::cerr << "Erro: não foi possível abrir o workload.\n";
+    // Diagnóstico de erros.
+    Diagnostics::Reporter diagnostics;
+    std::ofstream results_file(results_path, std::ios::trunc);
+
+    if (!results_file){
+        diagnostics.report(
+            "Não foi possível abrir o arquivo de resultados: " +
+            results_path
+        );
         return 1;
     }
 
-    std::ofstream output_file(results, std::ios::trunc);
+    try{
+        // Arquitetura operacional.
+        Workload::Reader workload(workload_path);
+        Output::Writer   output(results_file);
+        Engine::Storage  storage(directory);
 
-    if (!output_file) {
-        std::cerr << "Erro: não foi possível abrir o arquivo de resultados.\n";
-        return 1;
-    }
 
-    Storage storage(directory);
-    Output output(output_file);
+        // Inicialização do armazenamento.
+        auto initialized = storage.initialize();
 
-    try {
-        jsonl::Json operation;
+        if (!initialized){
+            diagnostics.report(
+                "Erro ao inicializar armazenamento: " +
+                std::string(error_name(initialized.error()))
+            );
+            return 1;
+        }
 
-        while (jsonl::read(input, operation)) {
-            const uint64_t id =
-                operation.at("id").get<uint64_t>();
 
-            const std::string op =
-                operation.at("op").get<std::string>();
+        // Processamento do workload.
+        bool fatal_error = false;
 
-            if (op == "put") {
-                const uint64_t key =
-                    operation.at("key").get<uint64_t>();
+        while (true){
+            auto next = workload.next();
 
-                const std::string value =
-                    operation.at("value").get<std::string>();
+            if (!next){
+                const auto& error = next.error();
 
-                auto result = storage.put(key, value);
+                diagnostics.report(
+                    "Erro no workload, linha " +
+                    std::to_string(error.line) + ": " +
+                    error.message
+                );
 
-                if (result)
-                    output.success(id);
-                else
-                    output.error(id);
+                fatal_error = true;
+                break;
             }
-            else if (op == "get"){
-                const uint64_t key =
-                    operation.at("key").get<uint64_t>();
 
-                auto result = storage.get(key);
+            // Fim do arquivo.
+            if (!next.value().has_value())
+                break;
 
-                if (result)
-                    output.success(id, result->value);
-                else if (result.error() == StorageError::RECORD_NOT_FOUND)
-                    output.not_found(id);
-                else
-                    output.error(id);
+            // Requisição de operação.
+            Operation::Request request = std::move(*next.value());
+
+            // Resultado comum para todas as operações.
+            std::expected<void, Engine::Error> result;
+            std::optional<std::string> value;
+
+            // Execução das operações.
+            switch (request.type){
+
+                // Inserção de registro.
+                case Operation::Type::PUT:
+                    result = storage.put(
+                        *request.key,
+                        *request.value
+                    );
+                    break;
+
+                // Recuperação de registro.
+                case Operation::Type::GET:{
+                    auto read = storage.get(*request.key);
+
+                    if (read)
+                        value = std::move(read->value);
+                    else
+                        result = std::unexpected(read.error());
+                    break;
+                }
+
+                // Exclusão de registro.
+                case Operation::Type::DELETE:
+                    result = storage.remove(*request.key);
+                    break;
+
+                case Operation::Type::VERIFY:
+                // Implementação futura.
+                    break;
+
+                // Operação inválida.
+                case Operation::Type::INVALID:
+                    // Operação desconhecida.
+                    // Não executa nenhuma chamada ao Storage.
+                    break;
             }
-            else if (op == "delete"){
-                const uint64_t key =
-                    operation.at("key").get<uint64_t>();
 
-                auto result = storage.remove(key);
+            // Avaliação dos resultados.
+            auto processed = Operation::execute(
+                request,
+                std::move(result),
+                std::move(value)
+            );
 
-                if (result)
-                    output.success(id);
-                else if (result.error() == StorageError::RECORD_NOT_FOUND)
-                    output.not_found(id);
-                else
-                    output.error(id);
+            if (!processed){
+                diagnostics.report(
+                    "Falha fatal na operação " +
+                    request.name + ": " +
+                    processed.error().message
+                );
+                fatal_error = true;
+                break;
             }
-            else{
-                output.error(id);
+
+            // Escrita do resultado.
+            auto written = output.write(*processed);
+
+            if (!written){
+                diagnostics.report(
+                    "Erro ao escrever resultado da operação " +
+                    std::to_string(request.id) + ": " +
+                    written.error().message
+                );
+                fatal_error = true;
+                break;
             }
         }
-    }
-    catch (const std::exception& error){
-        std::cerr << "Erro durante o processamento: "
-                  << error.what() << '\n';
 
+        // Encerramento do armazenamento.
         auto closed = storage.close();
 
-        if (!closed)
-            std::cerr << "Erro ao fechar o armazenamento.\n";
+        if (!closed){
+            diagnostics.report(
+                "Erro ao fechar armazenamento: " +
+                std::string(error_name(closed.error()))
+            );
+            fatal_error = true;
+        }
 
+        // Encerramento do arquivo de resultados.
+        results_file.close();
+
+        if (!results_file){
+            diagnostics.report(
+                "Erro ao fechar o arquivo de resultados."
+            );
+            fatal_error = true;
+        }
+        return fatal_error ? 1 : 0;
+    }
+    
+    catch (const std::exception& error){
+        diagnostics.report_exception(error);
         return 1;
     }
-
-    auto closed = storage.close();
-
-    while (!closed) {
-        std::cerr << "Erro ao persistir os dados. Tentando novamente...\n";
-        closed = storage.close();
-    }
-
-    return 0;
 }

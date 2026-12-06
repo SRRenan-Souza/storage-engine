@@ -1,21 +1,22 @@
-#include "memory.hpp"
 #include <utility>
 
-/* [Inicialização] */
+#include "arch/memory.hpp"
 
+namespace Engine{
+
+/* [Inicialização] */
 Memory::Memory(const std::filesystem::path& directory)
     : file_manager(directory){}
 
 
-std::expected<void, StorageError>
+std::expected<void, Error>
 Memory::initialize(){ 
     return file_manager.initialize(); 
 }
 
 
-// [Acesso e resolução]
-std::expected<Page*, StorageError>
-Memory::get_page(uint64_t page_id){
+std::expected<Page*, Error>
+Memory::find_page(uint64_t page_id){
 
     // Verifica se a página já está residente.
     auto it = pages.find(page_id);
@@ -28,20 +29,24 @@ Memory::get_page(uint64_t page_id){
     // Carrega a página do armazenamento.
     auto loaded = file_manager.load_page(page_id);
 
-    if (!loaded){
+    if (!loaded)
         return std::unexpected(loaded.error());
-    }
+
     return insert_page(std::move(*loaded));
 }
 
 
-std::expected<Dictionary*, StorageError>
-Memory::get_dict(uint16_t block_id, uint64_t dict_id){
+std::expected<Dictionary*, Error>
+Memory::get_dict(uint64_t key){
 
-    const uint64_t key = Dictionary::composed_key(block_id, dict_id);
+    const uint16_t block_id = Dictionary::resolve_block_id(key);
+    const uint32_t dict_id  = Dictionary::resolve_dict_id(key);
+
+    const uint64_t composed_key =
+        Dictionary::composed_key(block_id, dict_id);
 
     // Verifica se o Dictionary já está residente.
-    auto it = dictionaries.find(key);
+    auto it = dictionaries.find(composed_key);
 
     if (it != dictionaries.end()){
         it->second.last_access = ++dict_access;
@@ -51,42 +56,41 @@ Memory::get_dict(uint16_t block_id, uint64_t dict_id){
     // Carrega o Dictionary do armazenamento.
     auto loaded = file_manager.load_dict(block_id, dict_id);
 
-    if (!loaded){
+    if (!loaded)
         return std::unexpected(loaded.error());
-    }
+
     return insert_dict(std::move(*loaded));
 }
 
 
-std::expected<Page*, StorageError>
-Memory::find_page(uint64_t key){
-    
-    const uint16_t block_id = Dictionary::resolve_block_id(key);
-    const uint64_t dict_id  = Dictionary::resolve_dict_id(key);
+std::expected<Page*, Error>
+Memory::get_page(uint64_t key){
+
     const uint16_t relative = Dictionary::relative_key(key);
 
-    // Obtém o Dictionary, carregando-o se necessário.
-    auto dict_result = get_dict(block_id, dict_id);
+    // Obtém o Dictionary correspondente.
+    auto dict_result = get_dict(key);
 
-    if (!dict_result){
+    if (!dict_result)
         return std::unexpected(dict_result.error());
-    }
+
     const Dictionary& dict = **dict_result;
 
     // Procura o intervalo correspondente à chave.
-    for (uint16_t i = 0; i < Dictionary::MAX_ENTRIES; ++i){
+    const uint16_t count = dict.get_mapping_count();
 
-        if (dict.is_occupied(i)){
-            auto entry = dict.read_mapping(i);
+    for (uint16_t i = 0; i < count; ++i){
 
-            if (!entry)
-                return std::unexpected(entry.error());
+        auto entry = dict.read_mapping(i);
 
-            if (entry->upper_bound >= relative)
-                return get_page(entry->page_id);
-        }
+        if (!entry)
+            return std::unexpected(entry.error());
+
+        if (entry->upper_bound >= relative)
+            return find_page(entry->page_id);
     }
-    return std::unexpected(StorageError::MAPPING_NOT_FOUND);
+
+    return std::unexpected(Error::MAPPING_NOT_FOUND);
 }
 
 
@@ -113,7 +117,7 @@ Memory::victim_dict(){
 }
 
 
-std::expected<void, StorageError>
+std::expected<void, Error>
 Memory::evict_page(){
 
     auto it = victim_page();
@@ -128,9 +132,9 @@ Memory::evict_page(){
 }
 
 
-std::expected<void, StorageError>
+std::expected<void, Error>
 Memory::evict_dict(){
-
+    
     auto it = victim_dict();
 
     if (it->second.dirty){
@@ -145,9 +149,12 @@ Memory::evict_dict(){
 
 
 // [Inserção]
-std::expected<Page*, StorageError>
+std::expected<Page*, Error>
 Memory::insert_page(Page page){
     const uint64_t page_id = page.get_page_id();
+
+    if (pages.contains(page_id))
+        return std::unexpected(Error::DUPLICATED_PAGE);
 
     if (pages.size() >= PAGE_BUFFER_CAPACITY){
         if (auto result = evict_page(); !result)
@@ -164,16 +171,19 @@ Memory::insert_page(Page page){
     );
 
     if (!inserted)
-        return std::unexpected(StorageError::DUPLICATED_PAGE);
+        return std::unexpected(Error::DUPLICATED_PAGE);
 
     return &inserted_it->second.object;
 }
 
 
-std::expected<Dictionary*, StorageError>
+std::expected<Dictionary*, Error>
 Memory::insert_dict(Dictionary dict){
 
     const uint64_t key = dict.composed_key();
+
+    if (dictionaries.contains(key))
+        return std::unexpected(Error::DUPLICATED_DICTIONARY);
 
     if (dictionaries.size() >= DICTIONARY_BUFFER_CAPACITY){
         if (auto result = evict_dict(); !result)
@@ -188,41 +198,44 @@ Memory::insert_dict(Dictionary dict){
             .last_access = ++dict_access
         }
     );
-    /* VER OS DUPLICADOS */
+
     if (!inserted){
-        return std::unexpected(StorageError::DUPLICATED_DICTIONARY);
+        return std::unexpected(Error::DUPLICATED_DICTIONARY);
     }
 
     return &it->second.object;
 }
 
 
-// [Controle de modificações]
-void Memory::mark_page(uint64_t page_id){
-    auto it = pages.find(page_id);
 
+// Controle de modificações
+void Memory::mark_dirty(Page& page){
+
+    auto it = pages.find(page.get_page_id());
     if (it != pages.end()){
         it->second.dirty = true;
         it->second.last_access = ++page_access;
     }
 }
 
-void Memory::mark_dict(uint16_t block_id, uint64_t dict_id){
-    const uint64_t key = Dictionary::composed_key(block_id, dict_id);
 
-    auto it = dictionaries.find(key);
+void Memory::mark_dirty(Dictionary& dict){
 
+    auto it = dictionaries.find(dict.composed_key());
     if (it != dictionaries.end()){
         it->second.dirty = true;
         it->second.last_access = ++dict_access;
     }
 }
 
-// [Remoção]
-std::expected<void, StorageError>
-Memory::remove_page(uint64_t page_id){
-    auto result = file_manager.remove_page(page_id);
 
+
+std::expected<void, Error>
+Memory::remove_page(Page& page){
+
+    const uint64_t page_id = page.get_page_id();
+
+    auto result = file_manager.remove_page(page_id);
     if (!result)
         return std::unexpected(result.error());
 
@@ -231,21 +244,29 @@ Memory::remove_page(uint64_t page_id){
     return {};
 }
 
-std::expected<void, StorageError>
-Memory::remove_dict(uint16_t block_id, uint64_t dict_id){
-    auto result = file_manager.remove_dict(block_id, dict_id);
+
+std::expected<void, Error>
+Memory::remove_dict(Dictionary& dict){
+
+    const uint64_t key = dict.composed_key();
+
+    auto result = file_manager.remove_dict(
+        dict.get_block_id(),
+        dict.get_dict_id()
+    );
 
     if (!result)
         return std::unexpected(result.error());
 
-    dictionaries.erase(Dictionary::composed_key(block_id, dict_id));
+    dictionaries.erase(key);
 
     return {};
 }
 
 
+
 // [Persistência e encerramento]
-std::expected<void, StorageError>
+std::expected<void, Error>
 Memory::close(){
 
     // Persiste as páginas modificadas.
@@ -277,9 +298,9 @@ Memory::close(){
 }
 
 // [Informação]
-size_t Memory::used_memory() const{
-    return pages.size() * sizeof(Page)
-         + dictionaries.size() * sizeof(Dictionary);
+size_t Memory::used_memory() const {
+    return pages.size() * sizeof(Cache<Page>)
+         + dictionaries.size() * sizeof(Cache<Dictionary>);
 }
 
 size_t Memory::page_count() const{
@@ -288,4 +309,165 @@ size_t Memory::page_count() const{
 
 size_t Memory::dict_count() const{
     return dictionaries.size();
+}
+
+
+
+std::expected<Page*, Error>
+Memory::create_index(Page page, uint64_t key){
+
+    const uint64_t page_id = page.get_page_id();
+
+    // Cria o dicionário e prepara o primeiro mapa.
+    const uint16_t block_id = Dictionary::resolve_block_id(key);
+    const uint32_t dict_id  = Dictionary::resolve_dict_id(key);
+
+    Dictionary dict{block_id, dict_id};
+
+    if (auto result = dict.insert_mapping(key, page_id); !result)
+        return std::unexpected(result.error());
+
+    // Insere a página na memória.
+    auto page_result = insert_page(std::move(page));
+
+    if (!page_result)
+        return std::unexpected(page_result.error());
+
+    // Insere o dicionário na memória.
+    auto dict_result = insert_dict(std::move(dict));
+
+    if (!dict_result){
+        // Rollback da página.
+        pages.erase(page_id);
+        return std::unexpected(dict_result.error());
+    }
+
+    mark_dirty(**page_result);
+    mark_dirty(**dict_result);
+
+    return *page_result;
+}
+
+
+
+std::expected<Page*, Error>
+Memory::associate_index(Page page, uint64_t key){
+
+    // Recupera o dicionário existente.
+    auto dict_result = get_dict(key);
+
+    if (!dict_result)
+        return std::unexpected(dict_result.error());
+
+    // Prepara o novo mapa em uma cópia.
+    Dictionary* dict = *dict_result;
+    Dictionary  dict_copy = *dict;
+
+    const uint64_t page_id = page.get_page_id();
+
+    if (auto result = dict_copy.insert_mapping(key, page_id); !result)
+        return std::unexpected(result.error());
+
+    // Insere a página na memória.
+    auto page_result = insert_page(std::move(page));
+
+    if (!page_result)
+        return std::unexpected(page_result.error());
+
+    // Atualiza o dicionário.
+    *dict = std::move(dict_copy);
+
+    mark_dirty(**page_result);
+    mark_dirty(*dict);
+
+    return *page_result;
+}
+
+
+std::expected<void, Error>
+Memory::disassociate_index(const Page& page, uint64_t key){
+
+    const uint64_t page_id = page.get_page_id();
+
+    // Recupera o dicionário existente.
+    auto dict_result = get_dict(key);
+
+    if (!dict_result)
+        return std::unexpected(dict_result.error());
+
+    // Prepara o mapa antigo em uma cópia.
+    Dictionary* dict = *dict_result;
+    Dictionary dict_copy = *dict;
+
+    if (auto result = dict_copy.remove_mapping(key, page_id); !result)
+        return std::unexpected(result.error());
+
+    // Atualiza o dicionário.
+    *dict = std::move(dict_copy);
+
+    mark_dirty(*dict);
+
+    return {};
+}
+
+
+/*
+ * Descarte do índice
+ * Remove a página vazia e o dicionário, caso também esteja vazio.
+ */
+std::expected<void, Error>
+Memory::discard_index(Page& page, uint64_t key){
+
+    const uint64_t page_id = page.get_page_id();
+
+    // Recupera o dicionário existente.
+    auto dict_result = get_dict(key);
+
+    if (!dict_result)
+        return std::unexpected(dict_result.error());
+
+    Dictionary* dict = *dict_result;
+
+    // Prepara o dicionário para rollback.
+    const bool discard_dict = dict->is_empty();
+    Dictionary dict_copy = *dict;
+
+    // Restaura o mapeamento na cópia.
+    if (auto result = dict_copy.insert_mapping(key, page_id); !result)
+        return std::unexpected(result.error());
+
+    // Remove o dicionário caso esteja vazio.
+    if (discard_dict){
+        if (auto result = remove_dict(*dict); !result){
+
+            // Rollback do mapa.
+            *dict = std::move(dict_copy);
+            mark_dirty(*dict);
+
+            return result;
+        }
+    }
+
+    // Remove a página.
+    if (auto result = remove_page(page); !result){
+
+        // Rollback do dicionário.
+        if (discard_dict){
+            auto restore_result = insert_dict(std::move(dict_copy));
+
+            if (!restore_result)
+                return std::unexpected(restore_result.error());
+
+            mark_dirty(**restore_result);
+        }
+        else {
+            *dict = std::move(dict_copy);
+            mark_dirty(*dict);
+        }
+
+        return result;
+    }
+    return {};
+}
+
 }

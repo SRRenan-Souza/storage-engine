@@ -1,0 +1,8 @@
+{"id":1,"status":"ok"}
+{"id":2,"status":"ok","value":"primeiro"}
+{"id":3,"status":"ok"}
+{"id":4,"status":"ok","value":"sobrescrito"}
+{"id":5,"status":"ok"}
+{"id":6,"status":"not_found"}
+{"id":7,"status":"not_found"}
+{"id":8,"status":"not_found"}
