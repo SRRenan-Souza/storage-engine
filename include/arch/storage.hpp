@@ -33,7 +33,7 @@ private:
     Memory memory;
     IdManager identifier;
     
-    bool initalized = false;
+    bool initialized = false;
     
 public:
     explicit Storage(const std::filesystem::path& directory);

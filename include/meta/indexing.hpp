@@ -48,12 +48,12 @@ struct Mapping{
  */
 class Dictionary{
 public:
-    // Deslocamentos dos cabeçalhos.
+    // Formato do cabeçalho. 
     static constexpr size_t MAPPING_COUNT_SIZE = 2;
 
-    // Tamanho dos lógicos do Layout.
+    // Formato lógico da arquitetura.
     static constexpr uint8_t BLOCK_BITS      = 16;
-    static constexpr uint8_t DICTIONARY_BITS = 30;
+    static constexpr uint8_t DICTIONARY_BITS = 31;
     static constexpr uint8_t MAPPING_BITS    = 13;
 
     // Tamanhos físicos das estruturas.

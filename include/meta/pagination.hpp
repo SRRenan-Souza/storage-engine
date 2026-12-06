@@ -84,7 +84,7 @@ struct PageHeader{
  */
 class Page{
 public:
-    // Deslocamentos dos cabeçalhos.
+    // Formato do cabeçalho.
     static constexpr size_t PAGE_ID_OFFSET     = 0;
     static constexpr size_t FREE_END_OFFSET    = 8;
     static constexpr size_t FRAGMENTION_OFFSET = 10;
@@ -92,7 +92,7 @@ public:
 
     // Tamanhos físicos das estruturas.
     static constexpr uint16_t PAGE_SIZE   = 8192;
-    static constexpr uint8_t PAGE_BITS    = 50;
+    static constexpr uint8_t  PAGE_BITS    = 51;
     static constexpr uint16_t HEADER_SIZE = PageHeader::serialized_size();
     static constexpr uint16_t SLOT_SIZE   = Slot::serialized_size();
 

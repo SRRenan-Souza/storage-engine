@@ -28,7 +28,6 @@ namespace Engine{
  * - Garante a persistência das alterações realizadas em páginas
  *   e dicionários, fornecendo os mecanismos necessários para
  *   recuperar seus conteúdos posteriormente.
- *
  */
 class FileManager{
 public:

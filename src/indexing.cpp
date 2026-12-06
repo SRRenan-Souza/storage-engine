@@ -4,19 +4,12 @@
 
 namespace Engine{
 
-/*
- *  Construtor
- *  Cria um dicionário.
- */
+
 Dictionary::Dictionary(uint16_t block_id, uint32_t dict_id)
     : block_id(block_id),
       dict_id(dict_id){}
 
 
-/*
- *  Construtor
- *  Reconstrói um dicionário a partir de sua imagem binária.
- */
 Dictionary::Dictionary(uint16_t block_id,uint32_t dict_id,const Buffer& data)
     : buffer(data),
       block_id(block_id),
@@ -24,7 +17,7 @@ Dictionary::Dictionary(uint16_t block_id,uint32_t dict_id,const Buffer& data)
 
 
 /*
- * Acesso
+ * Resolução de identificadores
  * Escalonamento da chave de um registro em relação aos blocos.
  *
  * - key: identificador de registro de 64 bits   (valores de 0 a 2^64 - 1).
@@ -52,23 +45,23 @@ uint16_t Dictionary::resolve_block_id(uint64_t key){
 
 
 /*
- * Acesso
+ * Resolução de identificadores
  * Escalonamento da chave de um registro em relação aos dicionários.
  *
  * - Deslocamento: key >> 13,
  *   particionando o espaço de chaves em faixas 
  *   contínuas de 2^13 chaves por dicionário.
  * 
- * - Máscara: (1ULL << 30) - 1,
- *   Cria uma máscara binária de 30 LSB.
+ * - Máscara: (1ULL << 31) - 1,
+ *   Cria uma máscara binária de 31 LSB.
  * 
- * - Extração:  (key >> 13) & ((1ULL << 30) - 1).
- *   Extrai os bits [13 ... 42] da chave.
+ * - Extração:  (key >> 13) & ((1ULL << 31) - 1).
+ *   Extrai os bits [13 ... 43] da chave.
  *
  *  [Dicionário 0]: chaves de        0 ... 2^13 - 1
- *  [Dicionário 1]: chaves de     2^30 ... (2*2^13 - 1)
+ *  [Dicionário 1]: chaves de     2^31 ... (2*2^13 - 1)
  *       ...
- *  [Dicionário D]: chaves de (D*2^30) ... ((D+1)*2^13 - 1)
+ *  [Dicionário D]: chaves de (D*2^31) ... ((D+1)*2^13 - 1)
  * 
  *  - Ex.: Uma chave de 2^48 + 2 é agrupada no Dicionário 0,
  *         pois (2^48 + 2) >> 13 = 2^35; 2^35 & Máscara = 0. 
@@ -79,7 +72,7 @@ uint32_t Dictionary::resolve_dict_id(uint64_t key){
 }
 
 /*
- * Acesso
+ * Resolução de identificadores
  * Escalonamento da chave de um registro em relação aos mapas.
  * 
  * - Máscara: (1ULL << 13) - 1,
@@ -101,6 +94,16 @@ uint16_t Dictionary::relative_key(uint64_t key){
 }
 
 
+
+/*
+ * Composição de chaves
+ * Gera uma chave composta para localização 
+ * de páginas e dicionários na memória.
+ *
+ * [Layout]:
+ * [block_id][dict_id][key]
+ * 
+ */
 uint64_t Dictionary::composed_key(uint16_t block_id, uint32_t dict_id){
     return (static_cast<uint64_t>(block_id) << DICTIONARY_BITS) | dict_id;
 }
@@ -175,6 +178,10 @@ void Dictionary::decrement_mapping_count(){
 }
 
 
+/*
+ * Deslocamento
+ * Computa o deslocamento para localização de um dicionário.
+ */
 uint64_t Dictionary::dict_offset(uint16_t block_id, uint32_t dict_id){
 
     const uint64_t global_id =
@@ -184,25 +191,31 @@ uint64_t Dictionary::dict_offset(uint16_t block_id, uint32_t dict_id){
     return global_id * DICTIONARY_SIZE;
 }
 
-
 bool Dictionary::is_empty() const{
     return get_mapping_count() == 0;
 }
 
 
 /*
- * Consulta
- * Os mappings ocupam as primeiras `count` posições, em ordem crescente
- * de limite. A ocupação vem do contador, e não do conteúdo da posição
- * (um mapping legítimo pode ter limite 0 e page_id 0).
+ * Ocupação do dicionário
+ * Os mapas ocupam as primeiras 'count' posições, em ordem crescente
+ * de limite. A ocupação vem do contador, e não do conteúdo da posição.
+ * 
  */
 bool Dictionary::is_occupied(uint16_t position) const{
     return position < get_mapping_count();
 }
 
 
+/*
+ * Leitura de mapas
+ * Os mapas ocupam as primeiras 'count' posições, em ordem crescente
+ * de limite. A ocupação vem do contador, e não do conteúdo da posição.
+ * 
+ */
 std::expected<Mapping, Error>
 Dictionary::read_mapping(uint16_t position) const{
+
     if (!is_occupied(position))
         return std::unexpected(Error::MAPPING_NOT_FOUND);
 
@@ -221,6 +234,12 @@ Dictionary::read_mapping(uint16_t position) const{
 }
 
 
+/*
+ * Escrita de mapas
+ * Serializa 'mapping.upper_bound' e 'mapping.page_id' no
+ * buffer do dicionário a partir da posição informada.
+ * 
+ */
 std::expected<void, Error>
 Dictionary::write_mapping(uint16_t position, const Mapping& mapping){
 
@@ -242,41 +261,15 @@ Dictionary::write_mapping(uint16_t position, const Mapping& mapping){
 }
 
 
-/*
- * Consulta
- * Retorna o mapping que cobre a chave relativa: o primeiro cujo limite
- * superior é maior ou igual a ela.
- *
- * Erro: MAPPING_NOT_FOUND se a chave está acima do último limite.
- */
-std::expected<Mapping, Error>
-Dictionary::find_mapping(uint16_t relative) const{
-    const uint16_t count = get_mapping_count();
-
-    for (uint16_t position = 0; position < count; ++position){
-        auto current = read_mapping(position);
-
-        if (!current)
-            return std::unexpected(current.error());
-
-        if (current->upper_bound >= relative)
-            return *current;
-    }
-
-    return std::unexpected(Error::MAPPING_NOT_FOUND);
-}
-
 
 /*
- * Inserção
- * Insere um mapping mantendo os limites em ordem crescente.
+ * Inserção de mapa
+ * Insere um mapa mantendo os limites em ordem crescente.
  *
- * O limite é a chave relativa da MAIOR chave da página, e acompanha o
- * conteúdo dela: nasce com a primeira chave, é reajustado por um split e
- * diminui quando a maior chave é removida (update_upper_bound).
+ * O limite é a chave relativa da maior chave da página, e acompanha o
+ * conteúdo dela: nasce com a primeira chave, é reajustado por um 'split' 
+ * e diminui quando a maior chave é removida ('update_upper_bound').
  *
- * Erros: DICTIONARY_FULL, INVALID_MAPPING (limite fora da faixa
- * relativa ou já existente).
  */
 std::expected<void, Error>
 Dictionary::insert_mapping(uint16_t upper_bound, uint64_t page_id){
@@ -322,6 +315,25 @@ Dictionary::insert_mapping(uint16_t upper_bound, uint64_t page_id){
 
     return {};
 }
+
+
+std::expected<Mapping, Error>
+Dictionary::find_mapping(uint16_t relative) const{
+    const uint16_t count = get_mapping_count();
+
+    for (uint16_t position = 0; position < count; ++position){
+        auto current = read_mapping(position);
+
+        if (!current)
+            return std::unexpected(current.error());
+
+        if (current->upper_bound >= relative)
+            return *current;
+    }
+
+    return std::unexpected(Error::MAPPING_NOT_FOUND);
+}
+
 
 
 /*

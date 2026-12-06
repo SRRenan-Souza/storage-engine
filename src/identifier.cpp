@@ -1,53 +1,78 @@
-
-
-#include <fstream>
 #include <limits>
 #include <unordered_set>
 #include <vector>
+#include <fcntl.h>
 
 #include "arch/identifier.hpp"
+#include "utils/sparce.hpp"
 
 namespace Engine{
 
-namespace{
+namespace {
 
-// Formato do arquivo: [next_id:u64][count:u64][count x u64]
-constexpr uint64_t HEADER_SIZE = sizeof(uint64_t) * 2;
 
+/*
+ * Persistência de estado
+ * Gravação de 'next_id', a quantidade de identificadores disponíveis 
+ * e a pilha de identificadores reutilizáveis em 'path' truncando o 
+ * arquivo anterior via pwrite_all.
+ * 
+ */
 std::expected<void, Error>
 write_state(
     const std::filesystem::path& path,
     uint64_t next_id,
     const std::vector<uint64_t>& stack
 ){
-    std::ofstream file(path, std::ios::binary | std::ios::trunc);
+    Fd fd(::open(
+        path.c_str(),
+        O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC,
+        0644
+    ));
 
-    if (!file)
+    if (!fd.ok())
         return std::unexpected(Error::FILE_ERROR);
 
     const uint64_t count = stack.size();
+    uint64_t offset      = 0;
 
-    file.write(reinterpret_cast<const char*>(&next_id), sizeof(next_id));
-    file.write(reinterpret_cast<const char*>(&count), sizeof(count));
+    if (!pwrite_all(
+        fd.get(),
+        reinterpret_cast<const std::byte*>(&next_id),
+        sizeof(next_id),
+        offset
+    )){
+        return std::unexpected(Error::FILE_ERROR);
+    }
+    offset += sizeof(next_id);
+
+    if (!pwrite_all(
+        fd.get(),
+        reinterpret_cast<const std::byte*>(&count),
+        sizeof(count),
+        offset
+    )){
+        return std::unexpected(Error::FILE_ERROR);
+    }
+    offset += sizeof(count);
 
     if (count > 0){
-        file.write(
-            reinterpret_cast<const char*>(stack.data()),
-            static_cast<std::streamsize>(count * sizeof(uint64_t))
-        );
+        const size_t bytes_size = count * sizeof(uint64_t);
+
+        if (!pwrite_all(
+            fd.get(),
+            reinterpret_cast<const std::byte*>(stack.data()),
+            bytes_size,
+            offset
+        )){
+            return std::unexpected(Error::FILE_ERROR);
+        }
     }
-
-    file.flush();
-    file.close();
-
-    // Verifica erros de escrita, flush e fechamento.
-    if (file.fail())
-        return std::unexpected(Error::FILE_ERROR);
 
     return {};
 }
 
-} // namespace
+}
 
 
 IdManager::IdManager(const std::filesystem::path& directory)
@@ -57,15 +82,16 @@ IdManager::IdManager(const std::filesystem::path& directory)
 
 /*
  * Inicialização
- * Recupera o estado persistido e valida sua consistência:
- *  - tamanho do arquivo compatível com o contador;
- *  - todo id disponível é menor que next_id;
- *  - não há ids duplicados na pilha.
+ * Recupera o estado persistido e valida sua consistência
+ * e o tamanho do arquivo compatível com o contador.
+ * 
  */
 std::expected<void, Error>
 IdManager::initialize(){
 
     initialized = false;
+
+    // Carregamento do cabeçalho.
     next_id     = 0;
     available_stack.clear();
     available_set.clear();
@@ -88,9 +114,7 @@ IdManager::initialize(){
     if (ec)
         return std::unexpected(Error::FILE_ERROR);
 
-    // Primeira execução (ou arquivo vazio): estado inicial.
     if (file_size == 0){
-
         if (auto r = write_state(identifiers, 0, {}); !r)
             return r;
 
@@ -98,25 +122,40 @@ IdManager::initialize(){
         return {};
     }
 
+    // Validação do cabeçalho.
     if (file_size < HEADER_SIZE ||
         (file_size - HEADER_SIZE) % sizeof(uint64_t) != 0)
         return std::unexpected(Error::CORRUPTED_FILE);
 
-    std::ifstream file(identifiers, std::ios::binary);
+    Fd fd(::open(identifiers.c_str(), O_RDONLY | O_CLOEXEC));
 
-    if (!file)
+    if (!fd.ok())
         return std::unexpected(Error::FILE_ERROR);
 
     uint64_t loaded_next = 0;
     uint64_t count       = 0;
+    uint64_t offset      = 0;
 
-    file.read(reinterpret_cast<char*>(&loaded_next), sizeof(loaded_next));
-    file.read(reinterpret_cast<char*>(&count), sizeof(count));
-
-    if (!file)
+    if (!pread_all(
+        fd.get(),
+        reinterpret_cast<std::byte*>(&loaded_next),
+        sizeof(loaded_next),
+        offset
+    )){
         return std::unexpected(Error::CORRUPTED_FILE);
+    }
+    offset += sizeof(loaded_next);
 
-    // Valida o contador antes de alocar memória com base nele.
+    if (!pread_all(
+        fd.get(),
+        reinterpret_cast<std::byte*>(&count),
+        sizeof(count),
+        offset
+    )){
+        return std::unexpected(Error::CORRUPTED_FILE);
+    }
+    offset += sizeof(count);
+
     if (count != (file_size - HEADER_SIZE) / sizeof(uint64_t) ||
         count > loaded_next)
         return std::unexpected(Error::CORRUPTED_FILE);
@@ -124,13 +163,16 @@ IdManager::initialize(){
     std::vector<uint64_t> stack(count);
 
     if (count > 0){
-        file.read(
-            reinterpret_cast<char*>(stack.data()),
-            static_cast<std::streamsize>(count * sizeof(uint64_t))
-        );
+        const size_t bytes_size = count * sizeof(uint64_t);
 
-        if (!file)
+        if (!pread_all(
+            fd.get(),
+            reinterpret_cast<std::byte*>(stack.data()),
+            bytes_size,
+            offset
+        )){
             return std::unexpected(Error::CORRUPTED_FILE);
+        }
     }
 
     std::unordered_set<uint64_t> set;
@@ -168,7 +210,6 @@ IdManager::allocate_id(){
         return id;
     }
 
-    // Espaço de identificadores esgotado.
     if (next_id == std::numeric_limits<uint64_t>::max())
         return std::unexpected(Error::FILE_ERROR);
 
@@ -203,8 +244,7 @@ IdManager::release_id(uint64_t id){
 /*
  * Encerramento
  * Persiste o estado e invalida o gerenciador. Se a gravação falhar,
- * o estado em memória é mantido para que o chamador possa tentar de novo.
- * Chamar close() em um gerenciador já encerrado é um no-op.
+ * o estado em memória é mantido.
  */
 std::expected<void, Error>
 IdManager::close(){

@@ -3,6 +3,8 @@
 #include <cstddef>
 #include <cstring>
 
+namespace {
+
 /*
  *  Leitura
  *  Recupera um valor tipado a partir de sua representação binária.
@@ -51,4 +53,6 @@ std::size_t lower_bound_index(std::size_t count, const Key& key, KeyAt key_at){
     }
 
     return first;
+}
+
 }

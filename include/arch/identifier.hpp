@@ -27,6 +27,9 @@ namespace Engine{
  */
 class IdManager{
 private:
+    // Formato do cabeçalho.
+    static constexpr uint64_t HEADER_SIZE = sizeof(uint64_t) * 2;
+
     // Diretório do arquivo de identificadores.
     std::filesystem::path directory;
     std::filesystem::path identifiers;

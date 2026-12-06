@@ -19,7 +19,8 @@ Storage::Storage(const std::filesystem::path& directory)
 std::expected<void, Error>
 Storage::initialize(){
 
-    initalized = false;
+    if (!initialized)
+        return {};
 
     if (auto r = memory.initialize(); !r)
         return r;
@@ -31,7 +32,7 @@ Storage::initialize(){
         return r;
     }
 
-    initalized = true;
+    initialized = true;
     return {};
 }
 
@@ -232,7 +233,7 @@ Storage::close(){
     auto memory_r     = memory.close();
     auto identifier_r = identifier.close();
 
-    initalized = false;
+    initialized = false;
 
     if (!memory_r)
         return std::unexpected(memory_r.error());
