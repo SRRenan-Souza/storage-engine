@@ -139,22 +139,19 @@ uint16_t Dictionary::get_mapping_count() const{
  * Acesso
  * Incrementa a quantidade de mappings ocupados.
  */
-bool Dictionary::increment_mapping_count(){
+void Dictionary::increment_mapping_count(){
     uint16_t count = get_mapping_count();
 
-    if (count >= MAPPING_LIMIT){
-        return false;
+    if (count < MAPPING_LIMIT){
+
+        ++count;
+
+        std::memcpy(
+            buffer.data(),
+            &count,
+            MAPPING_COUNT_SIZE
+        );
     }
-
-    ++count;
-
-    std::memcpy(
-        buffer.data(),
-        &count,
-        MAPPING_COUNT_SIZE
-    );
-
-    return true;
 }
 
 
@@ -162,22 +159,19 @@ bool Dictionary::increment_mapping_count(){
  * Acesso
  * Decrementa a quantidade de mappings ocupados.
  */
-bool Dictionary::decrement_mapping_count(){
+void Dictionary::decrement_mapping_count(){
     uint16_t count = get_mapping_count();
 
-    if (count == 0){
-        return false;
+    if (count > 0){
+
+        --count;
+
+        std::memcpy(
+            buffer.data(),
+            &count,
+            MAPPING_COUNT_SIZE
+        );
     }
-
-    --count;
-
-    std::memcpy(
-        buffer.data(),
-        &count,
-        MAPPING_COUNT_SIZE
-    );
-
-    return true;
 }
 
 
@@ -196,29 +190,20 @@ bool Dictionary::is_empty() const{
 }
 
 
+/*
+ * Consulta
+ * Os mappings ocupam as primeiras `count` posições, em ordem crescente
+ * de limite. A ocupação vem do contador, e não do conteúdo da posição
+ * (um mapping legítimo pode ter limite 0 e page_id 0).
+ */
 bool Dictionary::is_occupied(uint16_t position) const{
-    if (position >= MAPPING_LIMIT)
-        return false;
-
-    if (position == 0)
-        return get_mapping_count() > 0;
-
-    const std::byte* mapping =
-        buffer.data() + mapping_offset(position);
-
-    uint64_t page_id;
-    uint16_t upper_bound;
-
-    std::memcpy(&upper_bound, mapping, sizeof(upper_bound));
-    std::memcpy(&page_id, mapping + sizeof(upper_bound), sizeof(page_id));
-
-    return (upper_bound | page_id) != 0;
+    return position < get_mapping_count();
 }
 
 
 std::expected<Mapping, Error>
 Dictionary::read_mapping(uint16_t position) const{
-    if (position >= MAPPING_LIMIT || !is_occupied(position))
+    if (!is_occupied(position))
         return std::unexpected(Error::MAPPING_NOT_FOUND);
 
     Mapping mapping{};
@@ -239,9 +224,6 @@ Dictionary::read_mapping(uint16_t position) const{
 std::expected<void, Error>
 Dictionary::write_mapping(uint16_t position, const Mapping& mapping){
 
-    if (position >= MAPPING_LIMIT || is_occupied(position))
-        return std::unexpected(Error::INVALID_MAPPING);
-
     std::byte* destination = buffer.data() + mapping_offset(position);
 
     std::memcpy(
@@ -256,167 +238,195 @@ Dictionary::write_mapping(uint16_t position, const Mapping& mapping){
         sizeof(mapping.page_id)
     );
 
-    if (!increment_mapping_count())
-        return std::unexpected(Error::INVALID_MAPPING);
-
-    return{};
+    return {};
 }
 
 
+/*
+ * Consulta
+ * Retorna o mapping que cobre a chave relativa: o primeiro cujo limite
+ * superior é maior ou igual a ela.
+ *
+ * Erro: MAPPING_NOT_FOUND se a chave está acima do último limite.
+ */
+std::expected<Mapping, Error>
+Dictionary::find_mapping(uint16_t relative) const{
+    const uint16_t count = get_mapping_count();
 
+    for (uint16_t position = 0; position < count; ++position){
+        auto current = read_mapping(position);
+
+        if (!current)
+            return std::unexpected(current.error());
+
+        if (current->upper_bound >= relative)
+            return *current;
+    }
+
+    return std::unexpected(Error::MAPPING_NOT_FOUND);
+}
+
+
+/*
+ * Inserção
+ * Insere um mapping mantendo os limites em ordem crescente.
+ *
+ * O limite é a chave relativa da MAIOR chave da página, e acompanha o
+ * conteúdo dela: nasce com a primeira chave, é reajustado por um split e
+ * diminui quando a maior chave é removida (update_upper_bound).
+ *
+ * Erros: DICTIONARY_FULL, INVALID_MAPPING (limite fora da faixa
+ * relativa ou já existente).
+ */
 std::expected<void, Error>
-Dictionary::insert_mapping(uint64_t key, uint64_t page_id){
+Dictionary::insert_mapping(uint16_t upper_bound, uint64_t page_id){
+    const uint16_t count = get_mapping_count();
 
-    const uint16_t upper_bound = relative_key(key);
-    const uint16_t count       = get_mapping_count();
+    if (count >= MAPPING_LIMIT)
+        return std::unexpected(Error::DICTIONARY_FULL);
 
-    // Localiza a posição de inserção.
+    if (upper_bound >= (1u << MAPPING_BITS))
+        return std::unexpected(Error::INVALID_MAPPING);
+
     uint16_t position = 0;
 
-    while(position < count){
+    while (position < count){
+        auto current = read_mapping(position);
 
-        auto result = read_mapping(position);
-        if(!result)
-            return std::unexpected(result.error());
+        if (!current)
+            return std::unexpected(current.error());
 
-        const Mapping& current = *result;
+        if (current->upper_bound == upper_bound)
+            return std::unexpected(Error::INVALID_MAPPING);
 
-        // Mapping já existente: atualiza a página.
-        if(current.upper_bound == upper_bound){
-            Mapping mapping{upper_bound, page_id};
-
-            if(!update(position, mapping))
-                return std::unexpected(Error::INVALID_MAPPING);
-            return {};
-        }
-
-        // Encontrou o primeiro limite superior maior.
-        if(current.upper_bound > upper_bound)
+        if (current->upper_bound > upper_bound)
             break;
 
         ++position;
     }
 
-    // Verifica a capacidade do dicionário.
-    if(count >= MAPPING_LIMIT)
-        return std::unexpected(Error::INVALID_MAPPING);
-
-    // Atualiza a quantidade antes de modificar os mappings.
-    if(!increment_mapping_count())
-        return std::unexpected(Error::INVALID_MAPPING);
-
-    // Desloca os mappings posteriores para abrir espaço.
-    for(uint16_t i = count; i > position; --i){
-        std::memcpy(
-            buffer.data() + mapping_offset(i),
-            buffer.data() + mapping_offset(i - 1),
-            MAPPING_SIZE
-        );
-    }
-
-    // Escreve o novo mapping.
-    Mapping mapping{upper_bound, page_id};
-
-    std::memcpy(
+    // Abre espaço para o novo mapping.
+    std::memmove(
+        buffer.data() + mapping_offset(position + 1),
         buffer.data() + mapping_offset(position),
-        &mapping.upper_bound,
-        sizeof(mapping.upper_bound)
+        static_cast<std::size_t>(count - position) * MAPPING_SIZE
     );
 
-    std::memcpy(
-        buffer.data() + mapping_offset(position) + sizeof(mapping.upper_bound),
-        &mapping.page_id,
-        sizeof(mapping.page_id)
-    );
+    if (auto result = write_mapping(position, Mapping{
+            .upper_bound = upper_bound,
+            .page_id = page_id
+        }); !result)
+        return result;
+
+    increment_mapping_count();
+
     return {};
 }
 
 
+/*
+ * Remoção
+ * Remove o mapping da página, compactando os posteriores.
+ *
+ * A faixa de chaves da página removida passa a ser coberta pelo
+ * mapping seguinte (ou fica sem mapping, se era o último).
+ */
 std::expected<void, Error>
-Dictionary::remove_mapping(uint64_t key, uint64_t page_id){
+Dictionary::remove_mapping(uint64_t page_id){
+    const uint16_t count = get_mapping_count();
 
-    const uint16_t upper_bound = relative_key(key);
-    const uint16_t count       = get_mapping_count();
+    for (uint16_t position = 0; position < count; ++position){
+        auto current = read_mapping(position);
 
-    // Localiza o mapping.
-    uint16_t position = 0;
+        if (!current)
+            return std::unexpected(current.error());
 
-    while(position < count){
+        if (current->page_id != page_id)
+            continue;
 
-        auto result = read_mapping(position);
-        if(!result)
-            return std::unexpected(result.error());
+        // Desloca os mappings posteriores para preencher a posição.
+        std::memmove(
+            buffer.data() + mapping_offset(position),
+            buffer.data() + mapping_offset(position + 1),
+            static_cast<std::size_t>(count - position - 1) * MAPPING_SIZE
+        );
 
-        const Mapping& current = *result;
+        // Limpa a última posição ocupada.
+        if (auto result = write_mapping(count - 1, Mapping{}); !result)
+            return result;
 
-        if(current.upper_bound == upper_bound){
+        decrement_mapping_count();
+        return {};
+    }
 
-            // Confirma se o mapping pertence à página informada.
-            if(current.page_id != page_id)
+    return std::unexpected(Error::MAPPING_NOT_FOUND);
+}
+
+
+/*
+ * Atualização
+ * Reajusta o limite do mapping de uma página ao conteúdo atual dela.
+ *
+ * Quando a maior chave de uma página é removida, o limite passa a ser a
+ * segunda maior, e assim por diante. A faixa liberada passa a ser coberta
+ * pelo mapping seguinte.
+ *
+ * - Valida a ordem estrita dos limites ANTES de escrever; em caso de
+ *   erro o dicionário não é alterado.
+ * - Retorna true se o limite mudou (o dicionário deve ser marcado dirty)
+ *   e false se já estava correto.
+ *
+ * Erros: MAPPING_NOT_FOUND, INVALID_MAPPING.
+ */
+std::expected<bool, Error>
+Dictionary::update_upper_bound(uint64_t page_id, uint16_t upper_bound){
+    const uint16_t count = get_mapping_count();
+
+    if (upper_bound >= (1u << MAPPING_BITS))
+        return std::unexpected(Error::INVALID_MAPPING);
+
+    for (uint16_t position = 0; position < count; ++position){
+        auto current = read_mapping(position);
+
+        if (!current)
+            return std::unexpected(current.error());
+
+        if (current->page_id != page_id)
+            continue;
+
+        if (current->upper_bound == upper_bound)
+            return false;
+
+        if (position > 0){
+            auto previous = read_mapping(static_cast<uint16_t>(position - 1));
+
+            if (!previous)
+                return std::unexpected(previous.error());
+
+            if (previous->upper_bound >= upper_bound)
                 return std::unexpected(Error::INVALID_MAPPING);
-
-            break;
         }
 
-        if(current.upper_bound > upper_bound)
-            return std::unexpected(Error::MAPPING_NOT_FOUND);
+        if (position + 1 < count){
+            auto next = read_mapping(static_cast<uint16_t>(position + 1));
 
-        ++position;
+            if (!next)
+                return std::unexpected(next.error());
+
+            if (next->upper_bound <= upper_bound)
+                return std::unexpected(Error::INVALID_MAPPING);
+        }
+
+        if (auto result = write_mapping(position, Mapping{
+                .upper_bound = upper_bound,
+                .page_id = page_id
+            }); !result)
+            return std::unexpected(result.error());
+
+        return true;
     }
 
-    if(position == count)
-        return std::unexpected(Error::MAPPING_NOT_FOUND);
-
-    // Atualiza a quantidade.
-    if(!decrement_mapping_count())
-        return std::unexpected(Error::INVALID_MAPPING);
-
-    // Desloca os mappings seguintes para preencher a posição.
-    for(uint16_t i = position; i < count - 1; ++i){
-        std::memcpy(
-            buffer.data() + mapping_offset(i),
-            buffer.data() + mapping_offset(i + 1),
-            MAPPING_SIZE
-        );
-    }
-
-    // Limpa a última posição, que ficou desocupada.
-    std::memset(
-        buffer.data() + mapping_offset(count - 1),
-        0,
-        MAPPING_SIZE
-    );
-
-    return {};
-}
-
-bool Dictionary::update(uint16_t position, const Mapping& mapping){
-
-    if (position >= MAPPING_LIMIT || !is_occupied(position))
-        return false;
-
-    std::memcpy(
-        buffer.data() + mapping_offset(position),
-        &mapping,
-        MAPPING_SIZE
-    );
-
-    return true;
-}
-
-
-std::expected<void, Error> 
-Dictionary::clear_mapping(uint16_t position){
-
-    if (position >= MAPPING_LIMIT || !is_occupied(position))
-        return std::unexpected(Error::INVALID_MAPPING);
-
-    std::memset(
-        buffer.data() + mapping_offset(position),
-        0,
-        MAPPING_SIZE
-    );
-    return{};
+    return std::unexpected(Error::MAPPING_NOT_FOUND);
 }
 
 

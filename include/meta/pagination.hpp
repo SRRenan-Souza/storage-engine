@@ -84,13 +84,13 @@ struct PageHeader{
  */
 class Page{
 public:
-    // [Dados]: Deslocamentos dos cabeçalhos.
+    // Deslocamentos dos cabeçalhos.
     static constexpr size_t PAGE_ID_OFFSET     = 0;
     static constexpr size_t FREE_END_OFFSET    = 8;
     static constexpr size_t FRAGMENTION_OFFSET = 10;
     static constexpr size_t SLOT_COUNT_OFFSET  = 12;
 
-    // [Dados]: Tamanhos físicos das estruturas.
+    // Tamanhos físicos das estruturas.
     static constexpr uint16_t PAGE_SIZE   = 8192;
     static constexpr uint8_t PAGE_BITS    = 50;
     static constexpr uint16_t HEADER_SIZE = PageHeader::serialized_size();
@@ -103,20 +103,18 @@ public:
     using Split = std::pair<Page, Page>;
     
 private:
-    // [Dados]: Imagem física da página.
+    // Imagem física da página.
     Buffer buffer{};
 
-    // [Acesso]: Manipulação do cabeçalho.
+    // Manipulação do cabeçalho.
     PageHeader read_header() const;
     void write_header(const PageHeader& header);
 
-    // [Acesso]: Manipulação dos compartimentos.
+    // Manipulação dos compartimentos.
     Slot read_slot(uint16_t slot_id) const;
     void write_slot(uint16_t slot_id, const Slot& slot);
 
-    uint64_t get_key(uint16_t slot_id) const;
-
-    // [Registros]: Operações internas no conteúdo da página.
+    //  Operações internas no conteúdo da página.
     std::expected<uint16_t, Error>
     find_record(uint64_t key) const;
 
@@ -126,14 +124,16 @@ private:
     std::expected<void, Error>
     remove_slot(uint16_t slot_id);
 
-    // [Alocação]: Materialização física do conteúdo da página.
+    uint64_t get_key(uint16_t slot_id) const;
+
+    // Materialização física do conteúdo da página.
     void allocate_slot(const Record& record);
 
 public:
     explicit Page(uint64_t page_id);
     explicit Page(const Buffer& data);
 
-    // [Acesso]: Leitura de metadados.
+    // Leitura de metadados.
     bool is_empty() const;
     uint64_t get_page_id() const;
     uint16_t get_slot_count() const;
@@ -142,11 +142,11 @@ public:
     uint64_t min_key() const;
     uint64_t max_key() const;
 
-    // [Controle]: Espaço disponível na página.
+    // Espaço disponível na página.
     uint16_t available_space() const;
     uint16_t contiguous_space() const;
 
-    // [Interface]: Operações fornecidas ao motor.
+    // Operações fornecidas ao motor.
     std::expected<Record, Error>
     get_record(uint64_t key) const;
 
@@ -156,9 +156,10 @@ public:
     std::expected<void, Error>
     remove_record(uint64_t key);
 
+    // Separação de páginas distribuídas.
     std::expected<Split, Error> split(const Record& record) const;
 
-    // [Limpeza]: Desfragmentação interna da página.
+    // Desfragmentação interna da página.
     void compact();
 
     const Buffer& raw_data() const;

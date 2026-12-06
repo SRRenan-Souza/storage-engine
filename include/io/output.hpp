@@ -6,6 +6,19 @@
 
 #include "io/operation.hpp"
 
+
+/*
+ * Saída (Output)
+ * Entidade responsável pelo gerenciamento da saída produzida
+ * durante a execução do motor de armazenamento.
+ *
+ * - Recebe os resultados das operações executadas pelo motor e
+ *   organiza sua representação no formato esperado pela interface.
+ *
+ * - Centraliza a escrita dos resultados nos arquivos de saída,
+ *   abstraindo os detalhes de formatação e persistência.
+ *
+ */
 namespace Output{
 
 struct Error{

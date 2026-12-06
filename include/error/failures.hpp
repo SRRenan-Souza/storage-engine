@@ -6,29 +6,29 @@
 namespace Engine{
 
 enum class Error{
-    // [Falhas]: Nível do motor.
+    // Falhas à nível do motor.
     PAGE_NOT_FOUND,
     DICTIONARY_NOT_FOUND,
 
-    // [Falhas]: Nível da memória.
+    // Falhas à nível da memória.
     DUPLICATED_PAGE,
     DUPLICATED_MAPPING,
     DUPLICATED_DICTIONARY,
 
-    // [Falhas]: Nível dos dicionários.
+    // Falhas à nível dos dicionários.
     DICTIONARY_FULL,
     MAPPING_NOT_FOUND,
     INVALID_DICTIONARY,
     INVALID_MAPPING,
 
-    // [Falhas]: Nível das páginas.
+    // Falhas à nível das páginas.
     PAGE_FULL,
     LARGE_RECORD,
     RECORD_NOT_FOUND,
     INVALID_PAGE,
     INVALID_RECORD,
 
-    // [Falhas]: Nível dos arquivos.
+    // Falhas à nível dos arquivos.
     FILE_NOT_FOUND,
     INVALID_FILE_SIZE,
     FILE_ERROR,

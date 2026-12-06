@@ -1,8 +1,34 @@
+#include <algorithm>
 #include <utility>
 
 #include "arch/memory.hpp"
 
 namespace Engine{
+
+/*
+ *  Regras de sincronização entre os buffers de páginas e dicionários
+ *
+ *  1. Toda operação de índice (create/associate/split/discard) trabalha com
+ *     chaves e ids, nunca com ponteiros recebidos do chamador: um insert no
+ *     cache de páginas pode evictar qualquer página residente.
+ *
+ *  2. Etapas que podem falhar (inserção de mapping, evictions com I/O,
+ *     remoção de arquivos) acontecem ANTES de qualquer alteração residente.
+ *     A efetivação do dicionário (move da cópia) é sempre a última etapa e
+ *     não falha.
+ *
+ *  3. Todo objeto alterado é marcado como dirty dentro da própria operação
+ *     que o alterou.
+ *
+ *  4. Persistência: páginas são gravadas antes dos dicionários (um mapping
+ *     nunca é gravado antes da página que ele aponta) e, na remoção, o
+ *     mapping sai antes do arquivo da página.
+ *
+ *  5. O limite (upper_bound) de um mapping é a maior chave relativa guardada
+ *     na página. Nasce com a página, diminui quando a maior chave é removida
+ *     (update_bound) e só um split cria limites novos.
+ */
+
 
 /* [Inicialização] */
 Memory::Memory(const std::filesystem::path& directory)
@@ -10,11 +36,12 @@ Memory::Memory(const std::filesystem::path& directory)
 
 
 std::expected<void, Error>
-Memory::initialize(){ 
-    return file_manager.initialize(); 
+Memory::initialize(){
+    return file_manager.initialize();
 }
 
 
+// [Acesso e resolução]
 std::expected<Page*, Error>
 Memory::find_page(uint64_t page_id){
 
@@ -63,39 +90,32 @@ Memory::get_dict(uint64_t key){
 }
 
 
+/*
+ *  Resolução
+ *  Dicionário -> mapping -> página.
+ *
+ *  Erros: DICTIONARY_NOT_FOUND (sem dicionário) ou
+ *         MAPPING_NOT_FOUND (dicionário sem intervalo para a chave).
+ */
 std::expected<Page*, Error>
 Memory::get_page(uint64_t key){
 
-    const uint16_t relative = Dictionary::relative_key(key);
-
-    // Obtém o Dictionary correspondente.
     auto dict_result = get_dict(key);
 
     if (!dict_result)
         return std::unexpected(dict_result.error());
 
-    const Dictionary& dict = **dict_result;
+    auto mapping = (*dict_result)->find_mapping(Dictionary::relative_key(key));
 
-    // Procura o intervalo correspondente à chave.
-    const uint16_t count = dict.get_mapping_count();
+    if (!mapping)
+        return std::unexpected(mapping.error());
 
-    for (uint16_t i = 0; i < count; ++i){
-
-        auto entry = dict.read_mapping(i);
-
-        if (!entry)
-            return std::unexpected(entry.error());
-
-        if (entry->upper_bound >= relative)
-            return find_page(entry->page_id);
-    }
-
-    return std::unexpected(Error::MAPPING_NOT_FOUND);
+    return find_page(mapping->page_id);
 }
 
 
-
-Memory::Buffer<uint64_t, Page>::iterator 
+// [Política de substituição (LRU)]
+Memory::Buffer<uint64_t, Page>::iterator
 Memory::victim_page(){
     return std::min_element(
         pages.begin(), pages.end(),
@@ -106,7 +126,7 @@ Memory::victim_page(){
 }
 
 
-Memory::Buffer<uint64_t, Dictionary>::iterator 
+Memory::Buffer<uint64_t, Dictionary>::iterator
 Memory::victim_dict(){
     return std::min_element(
         dictionaries.begin(), dictionaries.end(),
@@ -119,6 +139,9 @@ Memory::victim_dict(){
 
 std::expected<void, Error>
 Memory::evict_page(){
+
+    if (pages.empty())
+        return {};
 
     auto it = victim_page();
 
@@ -134,7 +157,10 @@ Memory::evict_page(){
 
 std::expected<void, Error>
 Memory::evict_dict(){
-    
+
+    if (dictionaries.empty())
+        return {};
+
     auto it = victim_dict();
 
     if (it->second.dirty){
@@ -145,7 +171,6 @@ Memory::evict_dict(){
     dictionaries.erase(it);
     return {};
 }
-
 
 
 // [Inserção]
@@ -161,7 +186,7 @@ Memory::insert_page(Page page){
             return std::unexpected(result.error());
     }
 
-    auto [inserted_it, inserted] = pages.emplace(
+    auto [it, inserted] = pages.emplace(
         page_id,
         Cache<Page>{
             .object = std::move(page),
@@ -173,7 +198,7 @@ Memory::insert_page(Page page){
     if (!inserted)
         return std::unexpected(Error::DUPLICATED_PAGE);
 
-    return &inserted_it->second.object;
+    return &it->second.object;
 }
 
 
@@ -199,19 +224,47 @@ Memory::insert_dict(Dictionary dict){
         }
     );
 
-    if (!inserted){
+    if (!inserted)
         return std::unexpected(Error::DUPLICATED_DICTIONARY);
-    }
 
     return &it->second.object;
 }
 
 
+/*
+ *  Substituição
+ *  Grava o conteúdo de uma página no cache, pelo id.
+ *
+ *  Se a página estiver residente, é sobrescrita no lugar; se tiver sido
+ *  evictada, é reinserida. Nos dois casos fica marcada como dirty.
+ */
+std::expected<void, Error>
+Memory::store_page(Page page){
+    const uint64_t page_id = page.get_page_id();
 
-// Controle de modificações
-void Memory::mark_dirty(Page& page){
+    auto it = pages.find(page_id);
 
-    auto it = pages.find(page.get_page_id());
+    if (it != pages.end()){
+        it->second.object = std::move(page);
+        it->second.dirty = true;
+        it->second.last_access = ++page_access;
+        return {};
+    }
+
+    auto inserted = insert_page(std::move(page));
+
+    if (!inserted)
+        return std::unexpected(inserted.error());
+
+    mark_page(page_id);
+    return {};
+}
+
+
+// [Controle de modificações]
+void Memory::mark_page(uint64_t page_id){
+    auto it = pages.find(page_id);
+
     if (it != pages.end()){
         it->second.dirty = true;
         it->second.last_access = ++page_access;
@@ -219,9 +272,9 @@ void Memory::mark_dirty(Page& page){
 }
 
 
-void Memory::mark_dirty(Dictionary& dict){
+void Memory::mark_dict(uint64_t composed_key){
+    auto it = dictionaries.find(composed_key);
 
-    auto it = dictionaries.find(dict.composed_key());
     if (it != dictionaries.end()){
         it->second.dirty = true;
         it->second.last_access = ++dict_access;
@@ -229,17 +282,27 @@ void Memory::mark_dirty(Dictionary& dict){
 }
 
 
+void Memory::mark_dirty(Page& page){
+    mark_page(page.get_page_id());
+}
 
+
+void Memory::mark_dirty(Dictionary& dict){
+    mark_dict(dict.composed_key());
+}
+
+
+// [Remoção]
 std::expected<void, Error>
 Memory::remove_page(Page& page){
 
     const uint64_t page_id = page.get_page_id();
 
-    auto result = file_manager.remove_page(page_id);
-    if (!result)
+    // Em caso de falha a página permanece residente e intacta.
+    if (auto result = file_manager.remove_page(page_id); !result)
         return std::unexpected(result.error());
 
-    pages.erase(page_id);
+    pages.erase(page_id);   // `page` deixa de ser válida.
 
     return {};
 }
@@ -250,52 +313,43 @@ Memory::remove_dict(Dictionary& dict){
 
     const uint64_t key = dict.composed_key();
 
-    auto result = file_manager.remove_dict(
-        dict.get_block_id(),
-        dict.get_dict_id()
-    );
-
-    if (!result)
+    // Em caso de falha o dicionário permanece residente e intacto.
+    if (auto result = file_manager.remove_dict(
+            dict.get_block_id(), dict.get_dict_id()); !result)
         return std::unexpected(result.error());
 
-    dictionaries.erase(key);
+    dictionaries.erase(key);   // `dict` deixa de ser válido.
 
     return {};
 }
-
 
 
 // [Persistência e encerramento]
 std::expected<void, Error>
 Memory::close(){
 
-    // Persiste as páginas modificadas.
+    // Páginas primeiro: um mapping nunca é gravado antes da sua página.
     for (const auto& [page_id, cache] : pages){
         if (cache.is_dirty()){
-    
-            auto result = file_manager.save_page(cache.object);
-            if (!result){
+            if (auto result = file_manager.save_page(cache.object); !result)
                 return std::unexpected(result.error());
-            }
         }
     }
 
-    // Persiste os Dictionaries modificados.
     for (const auto& [composed_key, cache] : dictionaries){
         if (cache.is_dirty()){
-        
-            auto result = file_manager.save_dict(cache.object);
-            if (!result){
+            if (auto result = file_manager.save_dict(cache.object); !result)
                 return std::unexpected(result.error());
-            }
         }
     }
+
     // Libera os buffers somente após todas as gravações.
     pages.clear();
     dictionaries.clear();
 
-    return{};
+    return {};
 }
+
 
 // [Informação]
 size_t Memory::used_memory() const {
@@ -312,115 +366,164 @@ size_t Memory::dict_count() const{
 }
 
 
-
+/*
+ *  Índice: primeiro dicionário
+ *  Cria o dicionário e a primeira página do seu intervalo.
+ *
+ *  O limite do mapping é a maior chave relativa da página.
+ */
 std::expected<Page*, Error>
 Memory::create_index(Page page, uint64_t key){
 
     const uint64_t page_id = page.get_page_id();
+    const uint16_t bound   = Dictionary::relative_key(page.max_key());
 
-    // Cria o dicionário e prepara o primeiro mapa.
-    const uint16_t block_id = Dictionary::resolve_block_id(key);
-    const uint32_t dict_id  = Dictionary::resolve_dict_id(key);
+    Dictionary dict{
+        Dictionary::resolve_block_id(key),
+        Dictionary::resolve_dict_id(key)
+    };
 
-    Dictionary dict{block_id, dict_id};
-
-    if (auto result = dict.insert_mapping(key, page_id); !result)
+    if (auto result = dict.insert_mapping(bound, page_id); !result)
         return std::unexpected(result.error());
 
-    // Insere a página na memória.
+    const uint64_t dict_key = dict.composed_key();
+
     auto page_result = insert_page(std::move(page));
 
     if (!page_result)
         return std::unexpected(page_result.error());
 
-    // Insere o dicionário na memória.
+    // insert_dict só evicta dicionários: *page_result continua válido.
     auto dict_result = insert_dict(std::move(dict));
 
     if (!dict_result){
-        // Rollback da página.
-        pages.erase(page_id);
+        pages.erase(page_id);   // Rollback da página.
         return std::unexpected(dict_result.error());
     }
 
-    mark_dirty(**page_result);
-    mark_dirty(**dict_result);
+    mark_page(page_id);
+    mark_dict(dict_key);
 
     return *page_result;
 }
 
 
-
+/*
+ *  Índice: nova página no dicionário existente
+ *  O limite do mapping é a maior chave relativa da página.
+ *
+ *  Usada quando nenhum mapping cobre a chave, ou seja, a chave está acima
+ *  do último limite.
+ */
 std::expected<Page*, Error>
 Memory::associate_index(Page page, uint64_t key){
 
-    // Recupera o dicionário existente.
+    const uint64_t page_id = page.get_page_id();
+    const uint16_t bound   = Dictionary::relative_key(page.max_key());
+
     auto dict_result = get_dict(key);
 
     if (!dict_result)
         return std::unexpected(dict_result.error());
 
-    // Prepara o novo mapa em uma cópia.
     Dictionary* dict = *dict_result;
-    Dictionary  dict_copy = *dict;
 
-    const uint64_t page_id = page.get_page_id();
+    // O novo mapping é preparado em uma cópia.
+    Dictionary dict_copy = *dict;
 
-    if (auto result = dict_copy.insert_mapping(key, page_id); !result)
+    if (auto result = dict_copy.insert_mapping(bound, page_id); !result)
         return std::unexpected(result.error());
 
-    // Insere a página na memória.
+    // Etapa que pode falhar (eviction com I/O) antes de alterar o dicionário.
     auto page_result = insert_page(std::move(page));
 
     if (!page_result)
         return std::unexpected(page_result.error());
 
-    // Atualiza o dicionário.
+    // insert_page só evicta páginas: `dict` continua válido.
     *dict = std::move(dict_copy);
 
-    mark_dirty(**page_result);
-    mark_dirty(*dict);
+    mark_page(page_id);
+    mark_dict(dict->composed_key());
 
     return *page_result;
 }
 
 
+/*
+ *  Índice: split de página
+ *
+ *  - lower: nova página com a metade inferior; recebe um mapping novo cujo
+ *           limite é a maior chave dela.
+ *  - upper: metade superior, com o id da página original; mantém o seu
+ *           mapping, com o limite reajustado à sua maior chave, e
+ *           substitui o conteúdo antigo.
+ *
+ *  Nenhuma das duas páginas é referenciada por ponteiro do chamador, e a
+ *  original é sobrescrita pelo id, mesmo que tenha sido evictada.
+ */
 std::expected<void, Error>
-Memory::disassociate_index(const Page& page, uint64_t key){
+Memory::split_index(uint64_t key, Page lower, Page upper){
 
-    const uint64_t page_id = page.get_page_id();
+    const uint64_t lower_id = lower.get_page_id();
+    const uint64_t upper_id = upper.get_page_id();
 
-    // Recupera o dicionário existente.
+    // Limites calculados antes de as páginas serem movidas.
+    const uint16_t lower_bound = Dictionary::relative_key(lower.max_key());
+    const uint16_t upper_bound = Dictionary::relative_key(upper.max_key());
+
     auto dict_result = get_dict(key);
 
     if (!dict_result)
         return std::unexpected(dict_result.error());
 
-    // Prepara o mapa antigo em uma cópia.
     Dictionary* dict = *dict_result;
+
+    // 1. Os dois mappings são preparados em uma cópia: o da metade inferior
+    //    é criado e o da superior é reajustado ao seu conteúdo.
     Dictionary dict_copy = *dict;
 
-    if (auto result = dict_copy.remove_mapping(key, page_id); !result)
+    if (auto result = dict_copy.insert_mapping(lower_bound, lower_id); !result)
         return std::unexpected(result.error());
 
-    // Atualiza o dicionário.
+    if (auto result = dict_copy.update_upper_bound(upper_id, upper_bound); !result)
+        return std::unexpected(result.error());
+
+    // 2. A página nova entra no cache (pode evictar outra página).
+    auto lower_result = insert_page(std::move(lower));
+
+    if (!lower_result)
+        return std::unexpected(lower_result.error());
+
+    // 3. A original é substituída pelo id.
+    if (auto result = store_page(std::move(upper)); !result){
+        pages.erase(lower_id);   // Rollback: o dicionário ainda não mudou.
+        return std::unexpected(result.error());
+    }
+
+    // 4. Efetivação (não falha): insert_page/store_page só evictam páginas.
     *dict = std::move(dict_copy);
 
-    mark_dirty(*dict);
+    mark_page(lower_id);
+    mark_page(upper_id);
+    mark_dict(dict->composed_key());
 
     return {};
 }
 
 
 /*
- * Descarte do índice
- * Remove a página vazia e o dicionário, caso também esteja vazio.
+ *  Índice: descarte de página vazia
+ *  Remove o mapping, a página e, se ficar vazio, o dicionário.
+ *
+ *  Em caso de erro nas duas primeiras etapas, nada residente foi alterado.
+ *  Após sucesso de remove_page, `page` não pode mais ser usada.
  */
 std::expected<void, Error>
 Memory::discard_index(Page& page, uint64_t key){
 
     const uint64_t page_id = page.get_page_id();
 
-    // Recupera o dicionário existente.
     auto dict_result = get_dict(key);
 
     if (!dict_result)
@@ -428,45 +531,59 @@ Memory::discard_index(Page& page, uint64_t key){
 
     Dictionary* dict = *dict_result;
 
-    // Prepara o dicionário para rollback.
-    const bool discard_dict = dict->is_empty();
+    // 1. O mapping sai de uma cópia do dicionário.
     Dictionary dict_copy = *dict;
 
-    // Restaura o mapeamento na cópia.
-    if (auto result = dict_copy.insert_mapping(key, page_id); !result)
+    if (auto result = dict_copy.remove_mapping(page_id); !result)
         return std::unexpected(result.error());
 
-    // Remove o dicionário caso esteja vazio.
-    if (discard_dict){
-        if (auto result = remove_dict(*dict); !result){
-
-            // Rollback do mapa.
-            *dict = std::move(dict_copy);
-            mark_dirty(*dict);
-
-            return result;
-        }
-    }
-
-    // Remove a página.
-    if (auto result = remove_page(page); !result){
-
-        // Rollback do dicionário.
-        if (discard_dict){
-            auto restore_result = insert_dict(std::move(dict_copy));
-
-            if (!restore_result)
-                return std::unexpected(restore_result.error());
-
-            mark_dirty(**restore_result);
-        }
-        else {
-            *dict = std::move(dict_copy);
-            mark_dirty(*dict);
-        }
-
+    // 2. A página sai do disco e do cache; se falhar, o dicionário
+    //    permanece intacto e a página continua mapeada.
+    if (auto result = remove_page(page); !result)
         return result;
-    }
+
+    // 3. Efetivação (não falha).
+    *dict = std::move(dict_copy);
+    mark_dict(dict->composed_key());
+
+    // 4. Dicionário vazio não precisa existir.
+    if (dict->is_empty())
+        return remove_dict(*dict);
+
+    return {};
+}
+
+
+/*
+ *  Índice: reajuste do limite
+ *  O limite do mapping é a maior chave da página. Quando ela é removida, o
+ *  limite passa a ser a segunda maior (e assim por diante); a faixa liberada
+ *  passa a ser coberta pelo mapping seguinte.
+ *
+ *  Só altera o dicionário (validação antes da escrita), e só o marca como
+ *  dirty se o limite realmente mudou. Pré-condição: a página não está vazia.
+ */
+std::expected<void, Error>
+Memory::refresh_index(const Page& page, uint64_t key){
+
+    auto dict_result = get_dict(key);
+
+    if (!dict_result)
+        return std::unexpected(dict_result.error());
+
+    Dictionary* dict = *dict_result;
+
+    auto changed = dict->update_upper_bound(
+        page.get_page_id(),
+        Dictionary::relative_key(page.max_key())
+    );
+
+    if (!changed)
+        return std::unexpected(changed.error());
+
+    if (*changed)
+        mark_dict(dict->composed_key());
+
     return {};
 }
 

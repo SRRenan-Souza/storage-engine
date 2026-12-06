@@ -1,33 +1,39 @@
 #include <utility>
-
 #include "arch/storage.hpp"
 
 namespace Engine{
-    
+
 /*
  *  Construtor
- *  Inicializa o gerenciador de memória com o diretório de dados.
+ *  Inicializa o gerenciador de memória e o identificador de páginas.
  */
 Storage::Storage(const std::filesystem::path& directory)
     : memory(directory),
       identifier(directory){}
 
+
 /*
  *  Inicialização
- *  Delega a inicialização dos recursos ao Memory.
+ *  Delega a inicialização dos recursos ao Memory e ao Identifier.
  */
 std::expected<void, Error>
 Storage::initialize(){
 
-    if (auto result = memory.initialize(); !result)
-        return result;
+    initalized = false;
 
-    if (auto result = identifier.initialize(); !result)
-        return result;
+    if (auto r = memory.initialize(); !r)
+        return r;
 
+    if (auto r = identifier.initialize(); !r){
+        if(auto c = memory.close(); !c){
+            return c;
+        }
+        return r;
+    }
+
+    initalized = true;
     return {};
 }
-
 
 /*
  * Leitura
@@ -36,211 +42,205 @@ Storage::initialize(){
 std::expected<Record, Error>
 Storage::get(uint64_t key){
 
-    auto page_result = memory.get_page(key);
+    auto page_r = memory.get_page(key);
 
-    if (!page_result){
-        switch (page_result.error()){
+    if (!page_r){
+        switch (page_r.error()){
             case Error::DICTIONARY_NOT_FOUND:
             case Error::MAPPING_NOT_FOUND:
                 return std::unexpected(Error::RECORD_NOT_FOUND);
 
             default:
-                return std::unexpected(page_result.error());
+                return std::unexpected(page_r.error());
         }
     }
-    return (*page_result)->get_record(key);
+
+    return (*page_r)->get_record(key);
 }
 
 
 /*
- * Inserção
- * Localiza a página e solicita a inserção do registro.
+ * Inserção / Atualização
+ *
+ * 1. Página encontrada: insere (ou substitui) o registro.
+ * 2. Página cheia: divide a página (split_index mantém Memory coerente).
+ * 3. Sem mapping/dicionário: cria a página e o índice.
+ *
+ * Após qualquer chamada que insira no cache, `page` não é mais usada.
  */
 std::expected<void, Error>
 Storage::put(uint64_t key, const std::string& value){
 
-    auto page_result = memory.get_page(key);
+    auto page_r = memory.get_page(key);
 
-    if (page_result){
+    if (page_r){
 
-        Page& page = **page_result;
-        Record record{key, value};
+        Page& page = **page_r;
+        const Record record{key, value};
 
-        // Tenta inserir normalmente.
-        if (auto result = page.insert_record(record); result){
+        auto inserted = page.insert_record(record);
 
+        if (inserted){
             memory.mark_dirty(page);
             return {};
         }
-        else if (result.error() != Error::PAGE_FULL){
-            return result;
-        }
 
-        // A página está cheia: prepara o split.
-        auto split_result = page.split(record);
+        if (inserted.error() != Error::PAGE_FULL)
+            return std::unexpected(inserted.error());
 
-        if (!split_result)
-            return std::unexpected(split_result.error());
+        // A página está cheia: gera duas páginas a partir dela.
+        // `original` fica com a metade superior (mantém o id e o mapping);
+        // `split_page` recebe a metade inferior e um id novo.
+        auto split_r = page.split(record);
 
-        Page& original   = split_result->first;
-        Page& split_page = split_result->second;
+        if (!split_r)
+            return std::unexpected(split_r.error());
 
-        // Gera o identificador da nova página.
-        auto id_result = identifier.allocate_id();
+        Page& original   = split_r->first;
+        Page& split_page = split_r->second;
 
-        if (!id_result)
-            return std::unexpected(id_result.error());
+        auto id_r = identifier.allocate_id();
 
-        const uint64_t split_id = *id_result;
+        if (!id_r)
+            return std::unexpected(id_r.error());
+
+        const uint64_t split_id = *id_r;
         split_page.set_page_id(split_id);
 
-        // Associa a nova página ao intervalo inferior.
-        auto associated = memory.associate_index(
-            std::move(split_page), key);
-
-        if (!associated){
+        // Registra as duas páginas e o novo mapping de forma coordenada.
+        if (auto r = memory.split_index(
+                key, std::move(split_page), std::move(original)); !r){
             identifier.release_id(split_id);
-            return std::unexpected(associated.error());
+            return std::unexpected(r.error());
         }
 
-        // Atualiza a página original residente.
-        page = std::move(original);
-        memory.mark_dirty(page);
-        
         return {};
     }
 
-    switch (page_result.error()){
+    // Cria uma página nova com o registro e a registra no índice.
+    auto create_page = [&](auto&& register_index) -> std::expected<void, Error> {
 
-        // Existe um dicionário, mas o registro não está mapeado.
-        case Error::MAPPING_NOT_FOUND:{
-            auto id_result = identifier.allocate_id();
+        auto id_r = identifier.allocate_id();
 
-            if (!id_result)
-                return std::unexpected(id_result.error());
+        if (!id_r)
+            return std::unexpected(id_r.error());
 
-            // Armazena o identificador gerado.
-            const uint64_t page_id = *id_result;
+        const uint64_t page_id = *id_r;
 
-            // Cria um novo registro.
-            Page page{page_id};
-            Record record{key, value};
+        Page page{page_id};
 
-            // Insere um registro na página.
-            if (auto result = page.insert_record(record); !result){
-                identifier.release_id(page_id);
-                return std::unexpected(result.error());
-            }
-            
-            // Mapeia o registro no próprio dicionário.
-            auto associated = memory.associate_index(std::move(page), key);
-
-            if (!associated){
-                identifier.release_id(page_id);
-                return std::unexpected(associated.error());
-            }
-            return {};
+        if (auto r = page.insert_record(Record{key, value}); !r){
+            identifier.release_id(page_id);
+            return std::unexpected(r.error());
         }
 
-        // Não existe nem dicionário, nem mapeamento do registro.
-        case Error::DICTIONARY_NOT_FOUND:{
-
-            auto id_result = identifier.allocate_id();
-
-            if (!id_result)
-                return std::unexpected(id_result.error());
-
-            // Armazena o identificador gerado.
-            const uint64_t page_id = *id_result;
-
-            // Cria um novo registro.
-            Page page{page_id};
-            Record record{key, value};
-
-            // Insere um registro na página.
-            if (auto result = page.insert_record(record); !result){
-                identifier.release_id(page_id);
-                return std::unexpected(result.error());
-            }
-
-            // Cria um dicionário e mapeia o registro.
-            auto created = memory.create_index(std::move(page), key);
-
-            if (!created){
-                identifier.release_id(page_id);
-                return std::unexpected(created.error());
-            }
-            return {};
+        if (auto r = register_index(std::move(page)); !r){
+            identifier.release_id(page_id);
+            return std::unexpected(r.error());
         }
+
+        return {};
+    };
+
+    switch (page_r.error()){
+
+        // Existe um dicionário, mas nenhum intervalo cobre a chave.
+        case Error::MAPPING_NOT_FOUND:
+            return create_page([&](Page page){
+                return memory.associate_index(std::move(page), key);
+            });
+
+        // Não existe nem dicionário, nem mapeamento da chave.
+        case Error::DICTIONARY_NOT_FOUND:
+            return create_page([&](Page page){
+                return memory.create_index(std::move(page), key);
+            });
 
         default:
-            return std::unexpected(page_result.error());
+            return std::unexpected(page_r.error());
     }
 }
 
 
 /*
  * Remoção
- * Remove o registro e atualiza o estado da página e do dicionário.
+ *
+ * O limite do mapping é a maior chave da página, então o índice só muda em
+ * dois casos:
+ *   - a maior chave foi removida: o limite diminui para a nova maior chave;
+ *   - a página esvaziou: mapping, página e (se vazio) dicionário saem.
+ * Nos demais casos, só a página é alterada.
  */
 std::expected<void, Error>
 Storage::remove(uint64_t key){
 
-    // Localiza a página correspondente à chave.
-    auto page_result = memory.get_page(key);
+    auto page_r = memory.get_page(key);
 
-    if (!page_result){
+    if (!page_r){
 
-        switch (page_result.error()){
+        switch (page_r.error()){
             case Error::DICTIONARY_NOT_FOUND:
             case Error::MAPPING_NOT_FOUND:
                 return std::unexpected(Error::RECORD_NOT_FOUND);
 
             default:
-                return std::unexpected(page_result.error());
+                return std::unexpected(page_r.error());
         }
     }
 
-    // Prepara uma cópia da página.
-    Page& page = **page_result;
-    Page page_copy = page;
-
+    Page& page = **page_r;
     const uint64_t page_id = page.get_page_id();
 
-    // Remove o registro.
-    if (auto result = page.remove_record(key); !result)
-        return result;
+    // Única etapa que pode falhar por causa da chave: nada mudou ainda.
+    if (auto r = page.remove_record(key); !r)
+        return std::unexpected(r.error());
 
-    // Remove o mapeamento da chave.
-    if (auto result = memory.disassociate_index(page, key); !result){
-        page = std::move(page_copy);
-        return result;
-    }
+    // A página mudou, esteja ou não vazia.
+    memory.mark_dirty(page);
 
-    // Descarta o dicionários e páginas vazias.
-    if (page.is_empty()){
+    if (!page.is_empty()){
 
-        if (auto result = memory.discard_index(page, key); !result){
-            page = std::move(page_copy);
-            memory.mark_dirty(page);
-            return result;
+        // A chave removida era a maior da página se todas as restantes
+        // são menores que ela: o limite do mapping acompanha a nova maior.
+        if (key > page.max_key()){
+            if (auto r = memory.refresh_index(page, key); !r)
+                return std::unexpected(r.error());
         }
-        identifier.release_id(page_id);
+
+        return {};
     }
-    else {
-        memory.mark_dirty(page);
-    }
+
+    // Página vazia: mapping, página e dicionário (se vazio) saem juntos.
+    // Depois de sucesso, `page` não pode mais ser usada.
+    if (auto r = memory.discard_index(page, key); !r)
+        return std::unexpected(r.error());
+
+    if (auto r = identifier.release_id(page_id); !r)
+        return std::unexpected(r.error());
 
     return {};
 }
 
+
 /*
- *  Delega a persistência e liber
- *  Encerramentoação dos recursos ao Memory.
+ *  Encerramento
+ *  Delega a persistência e liberação dos recursos ao Memory.
  */
 std::expected<void, Error>
 Storage::close(){
-    return memory.close();
+    
+    auto memory_r     = memory.close();
+    auto identifier_r = identifier.close();
+
+    initalized = false;
+
+    if (!memory_r)
+        return std::unexpected(memory_r.error());
+
+    if (!identifier_r)
+        return std::unexpected(identifier_r.error());
+
+    return {};
 }
 
 }

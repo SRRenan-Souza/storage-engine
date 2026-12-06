@@ -522,7 +522,14 @@ Page::split(const Record& record) const{
  */
 void Page::compact(){
     const Buffer old = buffer;
-    PageHeader header = read_header();
+    PageHeader   header = read_header();
+
+    // Limpa a região de registros da página.
+    std::memset(
+        buffer.data() + header.free_end,
+        0,
+        PAGE_SIZE - header.free_end
+    );
 
     // Reinicia a pilha de registros.
     uint16_t new_free_end = PAGE_SIZE;
@@ -539,11 +546,11 @@ void Page::compact(){
             slot.size
         );
 
-        // Atualiza aas informações no Slot.
+        // Atualiza as informações no Slot.
         write_slot(i, Slot{new_free_end, slot.size});
     }
 
-    header.free_end    = new_free_end;
+    header.free_end = new_free_end;
     header.fragmentation = 0;
     write_header(header);
 }

@@ -6,24 +6,30 @@
 #include "arch/files.hpp"
 #include "error/failures.hpp"
 
-
 namespace Engine{
 
 /*
- * Memória (Memory)
- * Entidade que controla a memória disponibilizada ao motor.
+ * Gerenciador de Memória (Memory)
+ * Entidade responsável pelo gerenciamento da memória disponibilizada
+ * ao motor de armazenamento.
  *
- * - Os buffers internos limitam apenas a capacidade de RAM para 
- *   carregar páginas e dicionários do disco, não o consumo real 
- *   das estruturas do programa. 
- * 
- * - A memória opera em consonância com um gerenciador de arquivos,
- *   solicitando o carregamento, remoção ou persistência de dados.
- * 
+ * - Controla os buffers destinados ao carregamento temporário de
+ *   páginas e dicionários provenientes do disco.
+ *
+ * - Limita a quantidade de páginas e dicionários mantidos
+ *   simultaneamente em memória, respeitando a capacidade definida
+ *   para os buffers.
+ *
+ * - Coordena o carregamento, a remoção e a persistência dos dados
+ *   em conjunto com o Gerenciador de Arquivos (FileManager).
+ *
+ * - Gerencia a substituição de elementos nos buffers, garantindo
+ *   que alterações pendentes sejam persistidas antes da remoção.
+ *
  */
 class Memory{
 public:
-    // [Cache]: Conteúdo temporário carregado na memória.
+    // Conteúdo temporário carregado na memória.
     template <typename T>
     struct Cache{
         T object;
@@ -33,21 +39,22 @@ public:
         bool is_dirty() const { return dirty; }
     };
 
-    // [Controle]: Contador de acessos à memória (Política LRU).
+    // Contador de acessos à memória (Política LRU).
     uint64_t page_access = 0;
     uint64_t dict_access = 0;
 
-    // [Dados]: Imagem física da memória.
+    // Imagem física da memória.
     template <typename K, typename V>
     using Buffer = std::unordered_map<K, Cache<V>>;
 
 private:
+    bool initialized = false;
     FileManager file_manager;
 
     Buffer<uint64_t, Page> pages;
     Buffer<uint64_t, Dictionary> dictionaries;
 
-    // [Dados]: Capacidade de memória para processamento dos dados.
+    // Capacidade de memória para processamento dos dados.
     static constexpr size_t MEMORY_BUDGET    = 30 * 1024 * 1024;
     static constexpr size_t PAGE_RATIO       = 90;
     static constexpr size_t DICTIONARY_RATIO = 10;
@@ -57,39 +64,47 @@ private:
 
     static constexpr size_t PAGE_BUFFER_CAPACITY       = PAGE_BUFFER_SIZE / sizeof(Cache<Page>);
     static constexpr size_t DICTIONARY_BUFFER_CAPACITY = DICTIONARY_BUFFER_SIZE / sizeof(Cache<Dictionary>);
-            
 
-    // [Controle]: Desocupação de dados da memória.
+    // Desocupação de dados da memória.
     Buffer<uint64_t, Page>::iterator       victim_page();
     Buffer<uint64_t, Dictionary>::iterator victim_dict();
 
     std::expected<void, Error> evict_page();
     std::expected<void, Error> evict_dict();
 
-    // [Controle]: Busca de páginas alocadas na memória.
+    // Marcação de modificações não persistidas.
+    void mark_page(uint64_t page_id);
+    void mark_dict(uint64_t composed_key);
+
+
+    // Busca de páginas alocadas na memória.
     std::expected<Page*, Error>
     find_page(uint64_t page_id);
 
-    // [Controle]: Inserção de dados na memória.
+    // Inserção de dados na memória.
     std::expected<Page*, Error>       
     insert_page(Page page);
 
     std::expected<Dictionary*, Error> 
     insert_dict(Dictionary dict);
 
+    // Persistência de dados no disco.
+    std::expected<void, Error>
+    store_page(Page page);
+
 
 public:
     explicit Memory(const std::filesystem::path& directory);
     std::expected<void, Error> initialize();
 
-    // [Interface]: Manipulação de páginas e dicionários.
+    // Manipulação de páginas e dicionários.
     std::expected<Page*, Error>
     get_page(uint64_t key);
 
     std::expected<Dictionary*, Error>
     get_dict(uint64_t key);
 
-    // [Interface]: Associação de páginas e dicionários.
+    // Associação de páginas e dicionários.
     std::expected<Page*, Error>
     create_index(Page page, uint64_t key);
 
@@ -102,11 +117,19 @@ public:
     std::expected<void, Error>
     discard_index(Page& page, uint64_t key);
 
-    // [Controle]: Marcação de dados que devem ser persistidos.
+
+    // Atualização das referências nos índices.
+    std::expected<void, Error>
+    split_index(uint64_t key, Page lower, Page upper);
+
+    std::expected<void, Error>
+    refresh_index(const Page& page, uint64_t key);
+
+    // Marcação de modificações não persistidas.
     void mark_dirty(Page& page);
     void mark_dirty(Dictionary& dict);
 
-    // [Remoção]: Exclusão de páginas e dicionários do disco.
+    // Exclusão de páginas e dicionários do disco.
     std::expected<void, Error>
     remove_page(Page& page);
 
@@ -115,7 +138,7 @@ public:
 
     std::expected<void, Error> close();
 
-    // [Acesso]: Leitura de metadados.
+    // Leitura de metadados.
     size_t used_memory() const;
     size_t page_count() const;
     size_t dict_count() const;

@@ -1,7 +1,7 @@
 THIS_MAKEFILE := $(lastword $(MAKEFILE_LIST))
 ROOT_DIR      := $(patsubst %/,%,$(dir $(abspath $(THIS_MAKEFILE))))
 
-CXX      := g++
+CXX      ?= g++
 CXXFLAGS := -std=c++23 -Wall -Wextra -Wpedantic -O2
 CPPFLAGS := -I$(ROOT_DIR)/include -MMD -MP
 LDFLAGS  :=

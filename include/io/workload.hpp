@@ -10,8 +10,25 @@
 
 #include "io/operation.hpp"
 
+
+/*
+ * Gerenciador de Workload (Workload)
+ * Entidade responsável pela leitura e interpretação das solicitações
+ * de execução fornecidas ao motor de armazenamento.
+ *
+ * - Gerencia a leitura dos comandos de entrada, organizados em um
+ *   arquivo de workload no formato definido pelo sistema.
+ *
+ * - Interpreta as instruções recebidas e prepara os parâmetros
+ *   necessários para sua execução.
+ *
+ * - Abstrai os detalhes de leitura e interpretação dos arquivos
+ *   de entrada da lógica de execução do motor.
+ *
+ */
 namespace Workload{
 
+// Erros de leitura.
 struct Error{
     uint64_t line = 0;
     std::optional<uint64_t> id;

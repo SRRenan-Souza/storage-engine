@@ -3,19 +3,21 @@
 #include <optional>
 #include <string>
 
+#include "parser.hpp"
+
+// Argumentos do programa principal.
 struct Arguments{
     std::string data_dir;
     std::string input;
     std::string output;
 };
 
-#include "parser.hpp"
-
 std::optional<Arguments> 
 parse_arguments(int argc, char* argv[]){
 
     Arguments args;
 
+    // Validação estrutural da entrada.
     for (int i = 1; i < argc; i += 2){
         if (i + 1 >= argc)
             return std::nullopt;
