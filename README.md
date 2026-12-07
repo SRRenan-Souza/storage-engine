@@ -4,7 +4,7 @@
 
 | Item | Informação |
 | --- | --- |
-| Integrantes | Leonardo Nascimento Souza; Renan Ribeiro Souza; Lohan do Nascimento Vieira |
+| Integrantes | Leonardo Nascimento de Souza; Renan Ribeiro Souza; Lohan do Nascimento Vieira |
 | Disciplina | Estrutura de Dados II |
 | Instituição | Universidade Federal Rural do Rio de Janeiro (UFRRJ) |
 | Linguagem | C++23 |
