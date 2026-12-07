@@ -8,8 +8,6 @@
 
 #include "error/failures.hpp"
 
-
-
 /*
  * Operações (Operation)
  * Entidade responsável pela execução das operações solicitadas ao

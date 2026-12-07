@@ -1,0 +1,253 @@
+# Storage Engine — Estrutura de Dados II (UFRRJ)
+
+## 1. Integrantes e identificação
+
+| Item | Informação |
+| --- | --- |
+| Integrantes | Leonardo Nascimento Souza; Renan Ribeiro Souza; Lohan do Nascimento Vieira |
+| Disciplina | Estrutura de Dados II |
+| Instituição | Universidade Federal Rural do Rio de Janeiro (UFRRJ) |
+| Linguagem | C++23 |
+| Compilador | `g++` (GCC 13 ou superior) em Linux |
+| Interface | JSON Lines (JSONL) via `run.sh` |
+
+## 2. Funcionalidades e protocolo
+
+O engine implementa um armazenamento persistente de pares chave-valor com chaves
+`uint64` e valores de tamanho variável (até 8.166 bytes). As operações são processadas
+sequencialmente, na ordem do arquivo de entrada.
+
+| Operação | Comportamento | Resposta |
+| --- | --- | --- |
+| `PUT` | Insere ou sobrescreve o valor da chave; divide a página se necessário | `{"id":N,"status":"ok"}` |
+| `GET` | Recupera o valor; chave inexistente retorna `not_found` | `{"id":N,"status":"ok","value":"..."}` ou `{"id":N,"status":"not_found"}` |
+| `DELETE` | Remove a chave; chave inexistente retorna `not_found`; a chave pode ser reinserida depois | `{"id":N,"status":"ok"}` ou `{"id":N,"status":"not_found"}` |
+| `VERIFY` | Verifica a estrutura dos arquivos persistentes lendo-os diretamente, sem carregar páginas no cache | `{"id":N,"status":"ok"}` ou `{"id":N,"status":"error","error":"CORRUPTED_FILE"}` |
+
+Erros operacionais não fatais usam `{"error":"CODIGO","id":N,"status":"error"}`, por
+exemplo `LARGE_RECORD`. O contrato da disciplina pede o campo `message`; a
+implementação atual usa `error`.
+
+### Entrada e saída
+
+Entrada (uma operação por linha):
+
+```jsonl
+{"id":1,"op":"put","key":91,"value":"primeiro"}
+{"id":2,"op":"get","key":91}
+{"id":3,"op":"put","key":91,"value":"sobrescrito"}
+{"id":4,"op":"get","key":91}
+{"id":5,"op":"delete","key":91}
+{"id":6,"op":"get","key":91}
+```
+
+Saída correspondente:
+
+```jsonl
+{"id":1,"status":"ok"}
+{"id":2,"status":"ok","value":"primeiro"}
+{"id":3,"status":"ok"}
+{"id":4,"status":"ok","value":"sobrescrito"}
+{"id":5,"status":"ok"}
+{"id":6,"status":"not_found"}
+```
+
+Campos de entrada: `id` (inteiro não negativo), `op` (`put`, `get` ou `delete`),
+`key` (`uint64`) e `value` (string, obrigatória só em `put`). Campos de saída: `id`,
+`status` (`ok`, `not_found` ou `error`), `value` (em GET bem-sucedido) e `error`
+(em falhas). Linha malformada ou campo obrigatório ausente aborta o lote com código
+`1`; `op` desconhecida gera uma resposta de erro e o lote continua.
+
+## 3. Como executar
+
+### Pré-requisitos
+
+- Linux (o código usa `pread`, `pwrite`, `fallocate`, `fsync` e `O_CLOEXEC`).
+- `g++` 13+ com C++23 e `std::expected`.
+- `bash` 4.4+, `find` e `sort` (GNU).
+- Cabeçalho `nlohmann/json` — não está vendorizado no repositório.
+- Python 3 para os testes; `make` é opcional.
+
+Em Debian/Ubuntu:
+
+```bash
+sudo apt install build-essential nlohmann-json3-dev python3
+```
+
+### Comando obrigatório
+
+```bash
+./run.sh --data-dir ./data --input ./input.jsonl --output ./output.jsonl
+```
+
+O `run.sh` cria o `--data-dir`, compila todos os `src/**/*.cpp` com
+`g++ -std=c++23 -Wall -Wextra -Wpedantic -O2 -Iinclude`, grava o binário em
+`bin/storage-engine` e o executa com os mesmos argumentos. A compilação ocorre em toda
+execução; `CXX=g++-13` permite trocar o compilador.
+
+| Argumento | Observação |
+| --- | --- |
+| `--data-dir` | Obrigatório; mantém os dados entre execuções |
+| `--input` | Obrigatório; arquivo JSONL de operações |
+| `--output` | Obrigatório; é truncado no início; o diretório pai precisa existir |
+
+Código de saída `0` indica que o workload terminou (mesmo com `not_found`/`error`);
+`1` indica uso inválido, erro de parsing, falha de I/O ou erro fatal.
+
+Exemplo com o workload versionado (use um diretório de dados novo):
+
+```bash
+rm -rf ./data/demo
+./run.sh --data-dir ./data/demo --input data/input/workload.jsonl --output /tmp/workload.out.jsonl
+diff /tmp/workload.out.jsonl data/output/results.jsonl
+```
+
+### Testes do grupo
+
+O comparador `tests/check_results.py` confronta a saída com a resposta esperada:
+
+```bash
+rm -rf /tmp/ed2-persistencia
+
+./run.sh --data-dir /tmp/ed2-persistencia \
+         --input tests/persistence-setup.jsonl \
+         --output /tmp/setup.out.jsonl
+python3 tests/check_results.py tests/persistence-setup.expected.jsonl /tmp/setup.out.jsonl
+
+./run.sh --data-dir /tmp/ed2-persistencia \
+         --input tests/persistence-restart.jsonl \
+         --output /tmp/restart.out.jsonl
+python3 tests/check_results.py tests/persistence-restart.expected.jsonl /tmp/restart.out.jsonl
+```
+
+Há também três workloads em `data/input` com saídas em `data/output`
+(`workload.jsonl`, `split_paginas.jsonl` e `troca_buffers.jsonl`); o mesmo comando de
+comparação pode ser usado.
+
+**Testes:** os dois testes de persistência passam (`8/8` e `5/5` respostas
+conferidas), incluindo as linhas de `verify`. Os três workloads versionados também
+coincidem integralmente com as saídas de `data/output`. O `VERIFY` valida apenas o
+estado já gravado nos arquivos; operações ainda pendentes no cache não são
+consideradas. Arquivos com página/dicionário corrompidos ou tamanho inválido produzem
+`CORRUPTED_FILE`/`INVALID_FILE_SIZE` sem interromper o restante do lote.
+
+## 4. Arquitetura e arquivos persistentes
+
+### Módulos
+
+| Módulo | Responsabilidade |
+| --- | --- |
+| `src/main.cpp` | Lê argumentos, abre entrada/saída, inicializa o storage e executa o laço de operações |
+| `include/io/` | Leitura/validação do JSONL, representação de operações e escrita das respostas |
+| `arch/storage` | Fachada do engine: `put`, `get`, `remove`, `initialize`, `close` |
+| `arch/memory` | Cache LRU de páginas/dicionários e resolução dicionário → mapping → página |
+| `arch/files` | I/O POSIX, arquivos esparsos, validação de cabeçalhos e liberação de regiões |
+| `arch/identifier` | Alocação, reutilização e persistência dos ids de página |
+| `meta/pagination` | Página de 8 KiB, slots ordenados, split, remoção e compactação |
+| `meta/indexing` | Dicionário de mappings e partição do espaço de chaves |
+| `arch/verify` | Verificação estrutural direta de `pages.db`, `indexes.db` e `identifiers.db`, sem usar o cache |
+| `error/`, `utils/` | Códigos de erro, diagnósticos e utilitários de leitura/escrita binária |
+
+```mermaid
+flowchart TD
+    A[run.sh] --> B[main]
+    B --> C[Workload]
+    B --> D[Output]
+    B --> E[Storage]
+    E --> F[Memory]
+    E --> G[IdManager]
+    E --> V[Verifier]
+    F --> H[FileManager]
+    F --> I[Page]
+    F --> J[Dictionary]
+    H --> K[(pages.db)]
+    H --> L[(indexes.db)]
+    G --> M[(identifiers.db)]
+    V -. lê direto .-> K
+    V -. lê direto .-> L
+    V -. lê direto .-> M
+```
+
+### Arquivos
+
+| Arquivo | Conteúdo | Endereçamento |
+| --- | --- | --- |
+| `pages.db` | Páginas de 8.192 bytes com os registros | `page_id * 8192` |
+| `indexes.db` | Dicionários com mappings para páginas | `((block_id << 31) + dict_id) * 81922` |
+| `identifiers.db` | Estado do alocador de ids | Cabeçalho + pilha de ids |
+
+**`pages.db`** — página de 8.192 bytes:
+
+```
+0..7    page_id (uint64)
+8..9    free_end (uint16)
+10..11  fragmentation (uint16)
+12..13  slot_count (uint16)
+14..    slots (4 B cada: offset uint16, size uint16), ordenados por chave
+...     espaço livre
+fim     heap de registros (cresce para baixo)
+```
+
+Cada registro é `[key: uint64][value: bytes]`; o tamanho é dado por `slot.size`, não há
+campo de tamanho do valor. O registro máximo é 8.174 bytes (valor de até 8.166).
+Atualizações removem o slot antigo, zeram seus bytes e gravam o novo registro;
+`compact()` elimina a fragmentação quando necessário.
+
+**`indexes.db`** — dicionário de 81.922 bytes:
+
+```
+0..1    mapping_count (uint16)
+2..     até 8.192 mappings (10 B cada: upper_bound uint16, page_id uint64),
+        ordenados por upper_bound
+```
+
+`upper_bound` é a maior chave relativa da página. A busca percorre os mappings até o
+primeiro cujo limite cobre a chave. A chave é decomposta em:
+
+```
+block_id = key >> 48
+dict_id  = (key >> 13) & (2^31 - 1)
+relative = key & 8191
+```
+
+**`identifiers.db`** — `next_id` (uint64), `count` (uint64) e a pilha de `count` ids
+livres (uint64). Ids de páginas descartadas são reutilizados.
+
+O `VERIFY` abre os três arquivos somente para leitura e valida tamanhos, cabeçalhos,
+slots, registros, mappings e a pilha de ids sem construir `Page`/`Dictionary` nem
+inserir nada no cache.
+
+Páginas e dicionários alterados ficam `dirty` no cache; são gravados na evicção e no
+fechamento (páginas antes dos dicionários). Não há `fsync` no fechamento, journal nem
+recuperação após crash.
+
+## 5. Limitações conhecidas
+
+- **O `VERIFY` não considera o cache.** Ele valida o estado já gravado em disco; um
+  `PUT` ainda pendente no cache pode não aparecer na verificação. Além disso, se
+  `identifiers.db` estiver inválido a ponto de o `IdManager` falhar na inicialização,
+  o processo encerra antes de chegar ao `VERIFY`.
+- **Campo de erro divergente do contrato.** A saída usa `error`; o contrato pede
+  `message`.
+- **Valor vazio quebra o GET.** PUT `""` é aceito, mas o registro tem 8 bytes e
+  `Page::read_record` o rejeita como `INVALID_RECORD`, abortando o lote no GET.
+- **Valores grandes.** Acima de 8.166 bytes o PUT responde `LARGE_RECORD` e continua.
+  Valores em torno de 4–8 KiB podem ocupar uma página sozinhos; uma nova inserção na
+  mesma faixa pode causar `INVALID_PAGE` fatal.
+- **Apenas 60 dos 64 bits da chave são indexados.** Os bits 44–47 não participam da
+  decomposição: chaves como `0` e `2^44` colidem. Elas convivem na mesma página, mas
+  um split tenta criar dois mappings com o mesmo `upper_bound` e falha com
+  `INVALID_MAPPING`.
+- **Chaves altas geram offsets enormes.** `key = 2^48`, por exemplo, endereça
+  ~176 TB em `indexes.db`; o limite prático depende do tamanho máximo de arquivo do
+  sistema de arquivos. Como o `VERIFY` percorre os arquivos sequencialmente, um
+  arquivo esparso gigante também torna a verificação inviável.
+- **Sem recuperação após crash e sem concorrência.** Não há WAL, `fsync` por operação
+  ou lock de arquivo; dois processos no mesmo `--data-dir` podem corromper o estado.
+- **Dependência de Linux/POSIX e endianness nativa.** Os arquivos gravam inteiros na
+  ordem da máquina e não são portáveis entre arquiteturas diferentes.
+
+---
+
+README elaborado com apoio de IA generativa para análise do código e redação; a
+implementação é do grupo.

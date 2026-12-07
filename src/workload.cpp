@@ -99,12 +99,16 @@ Reader::parse(const nlohmann::json& value){
     else if (name == "delete"){
         request.type = Operation::Type::DELETE;
     }
-    else{
-        // Operação desconhecida não invalida o workload.
+    else if (*name == "verify"){
+        request.type = Operation::Type::VERIFY;
         return request;
     }
+    else{
+        return fail("Operação desconhecida: " + *name + ".");
+    }
+    
 
-    // Chave obrigatória para operações conhecidas.
+    // Avaliação dos campos do workload.
     if (!value.contains("key")){
         error.message = "Campo obrigatório ausente: key.";
         return std::unexpected(std::move(error));
@@ -128,7 +132,7 @@ Reader::parse(const nlohmann::json& value){
 
     request.key = key.get<uint64_t>();
 
-    // Valor obrigatório somente para PUT.
+    // Valor obrigatório somente para inserção.
     if (request.type == Operation::Type::PUT){
 
         if (!value.contains("value")){

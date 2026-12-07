@@ -9,7 +9,8 @@ namespace Engine{
  */
 Storage::Storage(const std::filesystem::path& directory)
     : memory(directory),
-      identifier(directory){}
+      identifier(directory),
+      verifier(directory){}
 
 
 /*
@@ -19,17 +20,17 @@ Storage::Storage(const std::filesystem::path& directory)
 std::expected<void, Error>
 Storage::initialize(){
 
-    if (!initialized)
+    if (initialized)
         return {};
 
-    if (auto r = memory.initialize(); !r)
-        return r;
+    if (auto mem_result = memory.initialize(); !mem_result)
+        return mem_result;
 
-    if (auto r = identifier.initialize(); !r){
-        if(auto c = memory.close(); !c){
-            return c;
+    if (auto id_result = identifier.initialize(); !id_result){
+        if(auto mem_result = memory.close(); !mem_result){
+            return mem_result;
         }
-        return r;
+        return id_result;
     }
 
     initialized = true;
@@ -43,20 +44,20 @@ Storage::initialize(){
 std::expected<Record, Error>
 Storage::get(uint64_t key){
 
-    auto page_r = memory.get_page(key);
+    auto page_result = memory.get_page(key);
 
-    if (!page_r){
-        switch (page_r.error()){
+    if (!page_result){
+        switch (page_result.error()){
             case Error::DICTIONARY_NOT_FOUND:
             case Error::MAPPING_NOT_FOUND:
                 return std::unexpected(Error::RECORD_NOT_FOUND);
 
             default:
-                return std::unexpected(page_r.error());
+                return std::unexpected(page_result.error());
         }
     }
 
-    return (*page_r)->get_record(key);
+    return (*page_result)->get_record(key);
 }
 
 
@@ -72,11 +73,11 @@ Storage::get(uint64_t key){
 std::expected<void, Error>
 Storage::put(uint64_t key, const std::string& value){
 
-    auto page_r = memory.get_page(key);
+    auto page_result = memory.get_page(key);
 
-    if (page_r){
+    if (page_result){
 
-        Page& page = **page_r;
+        Page& page = **page_result;
         const Record record{key, value};
 
         auto inserted = page.insert_record(record);
@@ -92,27 +93,27 @@ Storage::put(uint64_t key, const std::string& value){
         // A página está cheia: gera duas páginas a partir dela.
         // `original` fica com a metade superior (mantém o id e o mapping);
         // `split_page` recebe a metade inferior e um id novo.
-        auto split_r = page.split(record);
+        auto split_result = page.split(record);
 
-        if (!split_r)
-            return std::unexpected(split_r.error());
+        if (!split_result)
+            return std::unexpected(split_result.error());
 
-        Page& original   = split_r->first;
-        Page& split_page = split_r->second;
+        Page& original   = split_result->first;
+        Page& split_page = split_result->second;
 
-        auto id_r = identifier.allocate_id();
+        auto id_result = identifier.allocate_id();
 
-        if (!id_r)
-            return std::unexpected(id_r.error());
+        if (!id_result)
+            return std::unexpected(id_result.error());
 
-        const uint64_t split_id = *id_r;
+        const uint64_t split_id = *id_result;
         split_page.set_page_id(split_id);
 
         // Registra as duas páginas e o novo mapping de forma coordenada.
-        if (auto r = memory.split_index(
-                key, std::move(split_page), std::move(original)); !r){
+        if (auto result = memory.split_index(
+                key, std::move(split_page), std::move(original)); !result){
             identifier.release_id(split_id);
-            return std::unexpected(r.error());
+            return std::unexpected(result.error());
         }
 
         return {};
@@ -121,29 +122,29 @@ Storage::put(uint64_t key, const std::string& value){
     // Cria uma página nova com o registro e a registra no índice.
     auto create_page = [&](auto&& register_index) -> std::expected<void, Error> {
 
-        auto id_r = identifier.allocate_id();
+        auto id_result = identifier.allocate_id();
 
-        if (!id_r)
-            return std::unexpected(id_r.error());
+        if (!id_result)
+            return std::unexpected(id_result.error());
 
-        const uint64_t page_id = *id_r;
+        const uint64_t page_id = *id_result;
 
         Page page{page_id};
 
-        if (auto r = page.insert_record(Record{key, value}); !r){
+        if (auto result = page.insert_record(Record{key, value}); !result){
             identifier.release_id(page_id);
-            return std::unexpected(r.error());
+            return std::unexpected(result.error());
         }
 
-        if (auto r = register_index(std::move(page)); !r){
+        if (auto result = register_index(std::move(page)); !result){
             identifier.release_id(page_id);
-            return std::unexpected(r.error());
+            return std::unexpected(result.error());
         }
 
         return {};
     };
 
-    switch (page_r.error()){
+    switch (page_result.error()){
 
         // Existe um dicionário, mas nenhum intervalo cobre a chave.
         case Error::MAPPING_NOT_FOUND:
@@ -158,7 +159,7 @@ Storage::put(uint64_t key, const std::string& value){
             });
 
         default:
-            return std::unexpected(page_r.error());
+            return std::unexpected(page_result.error());
     }
 }
 
@@ -175,26 +176,26 @@ Storage::put(uint64_t key, const std::string& value){
 std::expected<void, Error>
 Storage::remove(uint64_t key){
 
-    auto page_r = memory.get_page(key);
+    auto page_result = memory.get_page(key);
 
-    if (!page_r){
+    if (!page_result){
 
-        switch (page_r.error()){
+        switch (page_result.error()){
             case Error::DICTIONARY_NOT_FOUND:
             case Error::MAPPING_NOT_FOUND:
                 return std::unexpected(Error::RECORD_NOT_FOUND);
 
             default:
-                return std::unexpected(page_r.error());
+                return std::unexpected(page_result.error());
         }
     }
 
-    Page& page = **page_r;
+    Page& page = **page_result;
     const uint64_t page_id = page.get_page_id();
 
     // Única etapa que pode falhar por causa da chave: nada mudou ainda.
-    if (auto r = page.remove_record(key); !r)
-        return std::unexpected(r.error());
+    if (auto result = page.remove_record(key); !result)
+        return std::unexpected(result.error());
 
     // A página mudou, esteja ou não vazia.
     memory.mark_dirty(page);
@@ -204,8 +205,8 @@ Storage::remove(uint64_t key){
         // A chave removida era a maior da página se todas as restantes
         // são menores que ela: o limite do mapping acompanha a nova maior.
         if (key > page.max_key()){
-            if (auto r = memory.refresh_index(page, key); !r)
-                return std::unexpected(r.error());
+            if (auto result = memory.refresh_index(page, key); !result)
+                return std::unexpected(result.error());
         }
 
         return {};
@@ -213,33 +214,52 @@ Storage::remove(uint64_t key){
 
     // Página vazia: mapping, página e dicionário (se vazio) saem juntos.
     // Depois de sucesso, `page` não pode mais ser usada.
-    if (auto r = memory.discard_index(page, key); !r)
-        return std::unexpected(r.error());
+    if (auto result = memory.discard_index(page, key); !result)
+        return std::unexpected(result.error());
 
-    if (auto r = identifier.release_id(page_id); !r)
-        return std::unexpected(r.error());
+    if (auto result = identifier.release_id(page_id); !result)
+        return std::unexpected(result.error());
 
     return {};
 }
 
 
+
+/*
+ *  Verificação
+ *  Verifica os arquivos diretamente, sem carregar páginas no cache.
+ */
+std::expected<void, Error>
+Storage::verify(){
+
+    if (!initialized)
+        return std::unexpected(Error::FILE_ERROR);
+
+    return verifier.run();
+}
+
+
+
 /*
  *  Encerramento
- *  Delega a persistência e liberação dos recursos ao Memory.
+ *  Delega a persistência e liberação dos recursos ao memória.
  */
 std::expected<void, Error>
 Storage::close(){
+
+    if (!initialized)
+        return {};
     
-    auto memory_r     = memory.close();
-    auto identifier_r = identifier.close();
+    auto mem_result = memory.close();
+    auto id_result  = identifier.close();
 
     initialized = false;
 
-    if (!memory_r)
-        return std::unexpected(memory_r.error());
+    if (!mem_result)
+        return std::unexpected(mem_result.error());
 
-    if (!identifier_r)
-        return std::unexpected(identifier_r.error());
+    if (!id_result)
+        return std::unexpected(id_result.error());
 
     return {};
 }

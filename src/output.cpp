@@ -5,11 +5,15 @@
 
 namespace Output{
 
-
+    
 Writer::Writer(std::ostream& stream)
     : stream(stream){}
 
-    
+/*
+ * Escrita de resultado em JSONL
+ * Serializa um resultado operacional como objeto JSONL
+ * e verifica falhas no fluxo de saída.
+ */
 std::expected<void, Error>
 Writer::write(const Operation::Result& result){
 
@@ -32,9 +36,8 @@ Writer::write(const Operation::Result& result){
             break;
 
         case Operation::Status::FAILURE:
-            output["status"] = "error";
-            output["error"] =
-                result.error.value_or("unknown_error");
+            output["status"]  = "error";
+            output["message"] = result.error.value_or("erro desconhecido");
             break;
     }
 
@@ -42,9 +45,7 @@ Writer::write(const Operation::Result& result){
         stream << output.dump() << '\n';
 
         if (!stream){
-            throw std::ios_base::failure(
-                "Falha de escrita dos resultados."
-            );
+            throw std::ios_base::failure("Falha de escrita dos resultados.");
         }
     }
     catch (const std::exception& exception){

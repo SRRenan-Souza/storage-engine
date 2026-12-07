@@ -243,8 +243,8 @@ IdManager::release_id(uint64_t id){
 
 /*
  * Encerramento
- * Persiste o estado e invalida o gerenciador. Se a gravação falhar,
- * o estado em memória é mantido.
+ * Persiste o estado e valida o gerenciador. Se a gravação 
+ * falhar, o estado em memória é mantido.
  */
 std::expected<void, Error>
 IdManager::close(){
@@ -252,8 +252,8 @@ IdManager::close(){
     if (!initialized)
         return {};
 
-    if (auto r = write_state(identifiers, next_id, available_stack); !r)
-        return r;
+    if (auto result = write_state(identifiers, next_id, available_stack); !result)
+        return result;
 
     initialized = false;
     available_stack.clear();

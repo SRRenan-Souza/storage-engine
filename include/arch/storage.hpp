@@ -4,6 +4,7 @@
 #include <filesystem>
 #include "memory.hpp"
 
+#include "error/integrity.hpp"
 #include "arch/identifier.hpp"
 #include "error/failures.hpp"
 
@@ -32,6 +33,7 @@ class Storage{
 private:
     Memory memory;
     IdManager identifier;
+    Verifier verifier;
     
     bool initialized = false;
     
@@ -40,7 +42,7 @@ public:
 
     std::expected<void, Error> initialize();
 
-    // [Interface]: Operações fornecidas ao programa principal.
+    // Operações fornecidas ao programa principal.
     std::expected<Record, Error>
     get(uint64_t key);
 
@@ -49,6 +51,9 @@ public:
 
     std::expected<void, Error>
     remove(uint64_t key);
+    
+    std::expected<void, Error>
+    verify();
     
     std::expected<void, Error>
     close();

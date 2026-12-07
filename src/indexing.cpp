@@ -20,24 +20,25 @@ Dictionary::Dictionary(uint16_t block_id,uint32_t dict_id,const Buffer& data)
  * Resolução de identificadores
  * Escalonamento da chave de um registro em relação aos blocos.
  *
- * - key: identificador de registro de 64 bits   (valores de 0 a 2^64 - 1).
- * - block_id: identificador de bloco de 16 bits (valores de 0 a 2^16 - 1).
+ * - key: identificador de registro de 64 bits.
  *
- * - Deslocamento: key >> (64 - 16) = key >> 48,
- *   particionando o espaço de chaves em faixas 
- *   contínuas de 2^48 chaves por bloco.
- *  
- * - Registros com chaves dentro do intervalo são 
- *   agrupados em blocos específicos.
+ * - block_id: identificador de bloco de 16 bits
+ *   (valores de 0 a 2^16 - 1).
  *
- *  [Bloco 0]: chaves de        0 ... 2^48 - 1
- *  [Bloco 1]: chaves de     2^48 ... (2*2^48 - 1)
- *      ...
- *  [Bloco K]: chaves de (K*2^48) ... ((K+1)*2^48 - 1)
- * 
- *  - Ex.: Uma chave de 2^48 + 2 é agrupada no Bloco 1,
- *         com chave relativa ao bloco igual a 2, pois
- *         (2^48 + 2) >> 48 = 2.
+ * - Deslocamento: key >> 48.
+ *   Extrai os bits [63 ... 48], identificando o bloco.
+ *
+ * - Cada bloco possui capacidade para 2^31 dicionários,
+ *   cada um responsável por 2^13 posições de chave.
+ *
+ * - Os bits [47 ... 44] são reservados e devem permanecer zerados.
+ *
+ * [Bloco B]: base = B * 2^48
+ *            região válida = base ... base + 2^44 - 1
+ *
+ * Ex.: key = 2^48 + 2:
+ *      block_id = 1.
+ *
  */
 uint16_t Dictionary::resolve_block_id(uint64_t key){
     return static_cast<uint16_t>(key >> (64 - BLOCK_BITS));
@@ -48,61 +49,79 @@ uint16_t Dictionary::resolve_block_id(uint64_t key){
  * Resolução de identificadores
  * Escalonamento da chave de um registro em relação aos dicionários.
  *
- * - Deslocamento: key >> 13,
- *   particionando o espaço de chaves em faixas 
- *   contínuas de 2^13 chaves por dicionário.
- * 
- * - Máscara: (1ULL << 31) - 1,
- *   Cria uma máscara binária de 31 LSB.
- * 
- * - Extração:  (key >> 13) & ((1ULL << 31) - 1).
- *   Extrai os bits [13 ... 43] da chave.
+ * - Deslocamento: key >> 13.
+ *   Remove os 13 bits inferiores, responsáveis pela posição
+ *   relativa dentro do dicionário.
  *
- *  [Dicionário 0]: chaves de        0 ... 2^13 - 1
- *  [Dicionário 1]: chaves de     2^31 ... (2*2^13 - 1)
- *       ...
- *  [Dicionário D]: chaves de (D*2^31) ... ((D+1)*2^13 - 1)
- * 
- *  - Ex.: Uma chave de 2^48 + 2 é agrupada no Dicionário 0,
- *         pois (2^48 + 2) >> 13 = 2^35; 2^35 & Máscara = 0. 
+ * - Máscara: (1ULL << 31) - 1.
+ *   Cria uma máscara de 31 bits.
+ *
+ * - Extração: (key >> 13) & ((1ULL << 31) - 1).
+ *   Extrai os bits [43 ... 13], identificando o dicionário
+ *   dentro do bloco.
+ *
+ * - Cada bloco possui capacidade para 2^31 dicionários,
+ *   identificados de 0 até 2^31 - 1.
+ *
+ * [Dicionário D, no Bloco B]:
+ *      início = B * 2^48 + D * 2^13
+ *      fim    = B * 2^48 + (D + 1) * 2^13 - 1
+ *
+ * Ex.: key = 2^48 + 2:
+ *      (key >> 13) & Máscara = 0.
+ *      dict_id = 0.
+ *
  */
 uint32_t Dictionary::resolve_dict_id(uint64_t key){
     return static_cast<uint32_t>
     (key >> MAPPING_BITS) & ((1ULL << DICTIONARY_BITS) - 1);
 }
 
+
 /*
  * Resolução de identificadores
  * Escalonamento da chave de um registro em relação aos mapas.
- * 
- * - Máscara: (1ULL << 13) - 1,
- *   Cria uma máscara binária de 13 LSB.
- * 
- * - Extração: (key) & ((1ULL << 13) - 1).
- *   Extrai os bits [0 ... 12] significativos da chave.
  *
- *  [Mapa 0]: chaves de        0 ... 8191
- *  [Mapa 1]: chaves de     8192 ... 16383
- *     ...
- *  [Mapa M]: chaves de (M*8192) ... (M+1)*8192 - 1
- * 
- *  - Ex.: Uma chave de 2^48 + 2 é agrupada na posição no Mapa 2,
- *         pois (2^48 + 2) & Máscara = 2. 
+ * - Máscara: (1ULL << 13) - 1.
+ *   Cria uma máscara de 13 bits.
+ *
+ * - Extração: key & ((1ULL << 13) - 1).
+ *   Extrai os bits [12 ... 0], identificando a posição
+ *   relativa dentro do dicionário.
+ *
+ * - Cada dicionário possui capacidade para 2^13 entradas,
+ *   identificadas de 0 até 8191.
+ *
+ * [Posição M]:
+ *      início = M * 2^13
+ *      fim    = (M + 1) * 2^13 - 1
+ *
+ * Ex.: key = 2^48 + 2:
+ *      relative_key = 2.
+ *
  */
 uint16_t Dictionary::relative_key(uint64_t key){
     return static_cast<uint16_t>(key & ((1ULL << MAPPING_BITS) - 1));
 }
 
 
-
 /*
  * Composição de chaves
- * Gera uma chave composta para localização 
- * de páginas e dicionários na memória.
+ * Gera uma chave composta para identificação de dicionários
+ * na memória e nos buffers internos.
  *
  * [Layout]:
- * [block_id][dict_id][key]
- * 
+ * [ block_id (16 bits) ][ dict_id (31 bits) ]
+ *
+ * - block_id ocupa os bits [46 ... 31].
+ * - dict_id ocupa os bits [30 ... 0].
+ *
+ * - Capacidade total: 2^47 combinações.
+ * - Os 17 bits superiores da chave composta permanecem zerados.
+ *
+ * A chave composta identifica um dicionário específico.
+ * A posição relativa da entrada é armazenada separadamente.
+ *
  */
 uint64_t Dictionary::composed_key(uint16_t block_id, uint32_t dict_id){
     return (static_cast<uint64_t>(block_id) << DICTIONARY_BITS) | dict_id;
@@ -140,7 +159,7 @@ uint16_t Dictionary::get_mapping_count() const{
 
 /*
  * Acesso
- * Incrementa a quantidade de mappings ocupados.
+ * Quantidade de mapas ocupados.
  */
 void Dictionary::increment_mapping_count(){
     uint16_t count = get_mapping_count();
@@ -157,11 +176,6 @@ void Dictionary::increment_mapping_count(){
     }
 }
 
-
-/*
- * Acesso
- * Decrementa a quantidade de mappings ocupados.
- */
 void Dictionary::decrement_mapping_count(){
     uint16_t count = get_mapping_count();
 
@@ -175,6 +189,15 @@ void Dictionary::decrement_mapping_count(){
             MAPPING_COUNT_SIZE
         );
     }
+}
+
+bool Dictionary::is_empty() const{
+    return get_mapping_count() == 0;
+}
+
+
+bool Dictionary::is_occupied(uint16_t position) const{
+    return position < get_mapping_count();
 }
 
 
@@ -191,27 +214,10 @@ uint64_t Dictionary::dict_offset(uint16_t block_id, uint32_t dict_id){
     return global_id * DICTIONARY_SIZE;
 }
 
-bool Dictionary::is_empty() const{
-    return get_mapping_count() == 0;
-}
-
-
-/*
- * Ocupação do dicionário
- * Os mapas ocupam as primeiras 'count' posições, em ordem crescente
- * de limite. A ocupação vem do contador, e não do conteúdo da posição.
- * 
- */
-bool Dictionary::is_occupied(uint16_t position) const{
-    return position < get_mapping_count();
-}
-
 
 /*
  * Leitura de mapas
- * Os mapas ocupam as primeiras 'count' posições, em ordem crescente
- * de limite. A ocupação vem do contador, e não do conteúdo da posição.
- * 
+ * Extrai o conteúdo do mapa.
  */
 std::expected<Mapping, Error>
 Dictionary::read_mapping(uint16_t position) const{
@@ -236,9 +242,7 @@ Dictionary::read_mapping(uint16_t position) const{
 
 /*
  * Escrita de mapas
- * Serializa 'mapping.upper_bound' e 'mapping.page_id' no
- * buffer do dicionário a partir da posição informada.
- * 
+ * Modifica o conteúdo do mapa.
  */
 std::expected<void, Error>
 Dictionary::write_mapping(uint16_t position, const Mapping& mapping){
@@ -264,12 +268,13 @@ Dictionary::write_mapping(uint16_t position, const Mapping& mapping){
 
 /*
  * Inserção de mapa
- * Insere um mapa mantendo os limites em ordem crescente.
+ * Insere um mapa mantendo no dicionário, gerenciando os limites 
+ * em ordem crescente e incrementando a quantidade no cabeçalho.
  *
  * O limite é a chave relativa da maior chave da página, e acompanha o
  * conteúdo dela: nasce com a primeira chave, é reajustado por um 'split' 
  * e diminui quando a maior chave é removida ('update_upper_bound').
- *
+ * 
  */
 std::expected<void, Error>
 Dictionary::insert_mapping(uint16_t upper_bound, uint64_t page_id){
@@ -298,7 +303,7 @@ Dictionary::insert_mapping(uint16_t upper_bound, uint64_t page_id){
         ++position;
     }
 
-    // Abre espaço para o novo mapping.
+    // Desloca os mapas posteriores para alocar o novo mapa.
     std::memmove(
         buffer.data() + mapping_offset(position + 1),
         buffer.data() + mapping_offset(position),
@@ -337,11 +342,14 @@ Dictionary::find_mapping(uint16_t relative) const{
 
 
 /*
- * Remoção
- * Remove o mapping da página, compactando os posteriores.
+ * Remoção de mapa
+ * Remove o mapa da página, compactando os posteriores para manter
+ * a ordenação do dicionário conforme o 'upper_bound' de cada mapa.
  *
- * A faixa de chaves da página removida passa a ser coberta pelo
- * mapping seguinte (ou fica sem mapping, se era o último).
+ * Quando a maior chave de uma página é removida, o limite passa a 
+ * ser a segunda maior, e assim por diante. A faixa liberada passa 
+ * a ser coberta pelo mapa seguinte.
+ * 
  */
 std::expected<void, Error>
 Dictionary::remove_mapping(uint64_t page_id){
@@ -356,7 +364,7 @@ Dictionary::remove_mapping(uint64_t page_id){
         if (current->page_id != page_id)
             continue;
 
-        // Desloca os mappings posteriores para preencher a posição.
+        // Desloca os mapas posteriores para preencher o vácuo.
         std::memmove(
             buffer.data() + mapping_offset(position),
             buffer.data() + mapping_offset(position + 1),
@@ -375,65 +383,68 @@ Dictionary::remove_mapping(uint64_t page_id){
 }
 
 
+
 /*
- * Atualização
- * Reajusta o limite do mapping de uma página ao conteúdo atual dela.
+ * Atualização de intervalos
+ * Verifica a necessidade do intervalo do mapa ser atualizado
+ * após a inserção ou remoção de registros na memória.
  *
- * Quando a maior chave de uma página é removida, o limite passa a ser a
- * segunda maior, e assim por diante. A faixa liberada passa a ser coberta
- * pelo mapping seguinte.
+ * - Se a chave removida representava o antigo intervalo superior,
+ *   atualiza esse intervalo com base no intervalo posterior.
  *
- * - Valida a ordem estrita dos limites ANTES de escrever; em caso de
- *   erro o dicionário não é alterado.
- * - Retorna true se o limite mudou (o dicionário deve ser marcado dirty)
- *   e false se já estava correto.
- *
- * Erros: MAPPING_NOT_FOUND, INVALID_MAPPING.
+ * - Se a chave inserida representa um novo intervalo superior,
+ *   atualiza esse intervalo com base no intervalo anterior.
  */
 std::expected<bool, Error>
 Dictionary::update_upper_bound(uint64_t page_id, uint16_t upper_bound){
     const uint16_t count = get_mapping_count();
 
+    // Validação do intervalo.
     if (upper_bound >= (1u << MAPPING_BITS))
         return std::unexpected(Error::INVALID_MAPPING);
 
+    // Busca o mapa referente a página.
     for (uint16_t position = 0; position < count; ++position){
         auto current = read_mapping(position);
 
         if (!current)
             return std::unexpected(current.error());
 
-        if (current->page_id != page_id)
-            continue;
+        // Localiza o mapa associado.
+        if (current->page_id == page_id){
+            
+            // Idempotência, não atualiza o intervalo.
+            if (current->upper_bound == upper_bound)
+                return false;
 
-        if (current->upper_bound == upper_bound)
-            return false;
+            // Validação dos mapas anteriores e posteriores.
+            if (position > 0){
+                auto previous = read_mapping(static_cast<uint16_t>(position - 1));
 
-        if (position > 0){
-            auto previous = read_mapping(static_cast<uint16_t>(position - 1));
+                if (!previous)
+                    return std::unexpected(previous.error());
 
-            if (!previous)
-                return std::unexpected(previous.error());
+                if (previous->upper_bound >= upper_bound)
+                    return std::unexpected(Error::INVALID_MAPPING);
+            }
 
-            if (previous->upper_bound >= upper_bound)
-                return std::unexpected(Error::INVALID_MAPPING);
+            if (position + 1 < count){
+                auto next = read_mapping(static_cast<uint16_t>(position + 1));
+
+                if (!next)
+                    return std::unexpected(next.error());
+
+                if (next->upper_bound <= upper_bound)
+                    return std::unexpected(Error::INVALID_MAPPING);
+            }
+            
+            // Atualização do intervalo com o novo limite.
+            if (auto result = write_mapping(position, Mapping{
+                    .upper_bound = upper_bound,
+                    .page_id = page_id
+                }); !result)
+                return std::unexpected(result.error());
         }
-
-        if (position + 1 < count){
-            auto next = read_mapping(static_cast<uint16_t>(position + 1));
-
-            if (!next)
-                return std::unexpected(next.error());
-
-            if (next->upper_bound <= upper_bound)
-                return std::unexpected(Error::INVALID_MAPPING);
-        }
-
-        if (auto result = write_mapping(position, Mapping{
-                .upper_bound = upper_bound,
-                .page_id = page_id
-            }); !result)
-            return std::unexpected(result.error());
 
         return true;
     }
