@@ -1,4 +1,5 @@
 #include <utility>
+#include <optional>
 #include "arch/storage.hpp"
 
 namespace Engine{
@@ -23,14 +24,16 @@ Storage::initialize(){
     if (initialized)
         return {};
 
-    if (auto mem_result = memory.initialize(); !mem_result)
-        return mem_result;
+    if (auto result = memory.initialize(); !result)
+        return result;
 
-    if (auto id_result = identifier.initialize(); !id_result){
-        if(auto mem_result = memory.close(); !mem_result){
-            return mem_result;
-        }
-        return id_result;
+    if (auto result = identifier.initialize(); !result){
+        std::optional<Error> error = result.error();
+
+        if (auto close_result = memory.close(); !close_result && !error)
+            error = close_result.error();
+
+        return std::unexpected(*error);
     }
 
     initialized = true;
@@ -249,19 +252,22 @@ Storage::close(){
 
     if (!initialized)
         return {};
-    
-    auto mem_result = memory.close();
-    auto id_result  = identifier.close();
+
+    std::optional<Error> error;
+
+    if (auto result = memory.close(); !result && !error)
+        error = result.error();
+
+    if (auto result = identifier.close(); !result && !error)
+        error = result.error();
 
     initialized = false;
 
-    if (!mem_result)
-        return std::unexpected(mem_result.error());
-
-    if (!id_result)
-        return std::unexpected(id_result.error());
+    if (error)
+        return std::unexpected(*error);
 
     return {};
 }
+
 
 }

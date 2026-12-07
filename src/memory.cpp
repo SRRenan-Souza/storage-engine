@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <optional>
 #include <utility>
 
 #include "arch/memory.hpp"
@@ -624,17 +625,19 @@ Memory::refresh_index(const Page& page, uint64_t key){
 std::expected<void, Error>
 Memory::close(){
 
+    std::optional<Error> error;
+
     for (const auto& [page_id, cache] : pages){
         if (cache.is_dirty()){
-            if (auto result = file_manager.save_page(cache.object); !result)
-                return std::unexpected(result.error());
+            if (auto result = file_manager.save_page(cache.object); !result && !error)
+                error = result.error();
         }
     }
 
     for (const auto& [composed_key, cache] : dictionaries){
         if (cache.is_dirty()){
-            if (auto result = file_manager.save_dict(cache.object); !result)
-                return std::unexpected(result.error());
+            if (auto result = file_manager.save_dict(cache.object); !result && !error)
+                error = result.error();
         }
     }
 
@@ -642,7 +645,11 @@ Memory::close(){
     pages.clear();
     dictionaries.clear();
 
+    if (error)
+        return std::unexpected(*error);
+
     return {};
+}
 }
 
 }
