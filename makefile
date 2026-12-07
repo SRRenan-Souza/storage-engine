@@ -34,7 +34,7 @@ OBJECTS := $(patsubst $(SRC_DIR)/%.cpp,$(OBJ_DIR)/%.o,$(SOURCES))
 DEPENDS := $(patsubst $(SRC_DIR)/%.cpp,$(DEP_DIR)/%.d,$(SOURCES))
 
 .DEFAULT_GOAL := all
-.PHONY: all clean rebuild run debug info
+.PHONY: all clean rebuild run debug info test tests
 
 all: $(TARGET)
 
@@ -49,6 +49,9 @@ $(OBJ_DIR)/%.o: $(SRC_DIR)/%.cpp $(THIS_MAKEFILE)
 
 run: all
 	@$(RUN_CMD)
+
+test tests:
+	@./test.sh
 
 debug: CXXFLAGS := -std=c++23 -Wall -Wextra -Wpedantic -g -O0
 debug: rebuild

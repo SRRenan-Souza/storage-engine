@@ -90,6 +90,13 @@ run_case "05_misto" \
     "$TESTS/05_misto.expected.jsonl" \
     "$TMP/05.out.jsonl"
 
+# 06 - Chaves espalhadas por dicionários diferentes (bloco 0)
+run_case "06_spaced" \
+    "$TMP/06-data" \
+    "$TESTS/06_spaced.jsonl" \
+    "$TESTS/06_spaced.expected.jsonl" \
+    "$TMP/06.out.jsonl"
+
 echo
 echo "Resumo: $pass passaram, $fail falharam."
 if (( fail > 0 )); then

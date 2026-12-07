@@ -1,0 +1,25 @@
+{"id": 1, "op": "put", "key": 7, "value": "dict-0-rel-7"}
+{"id": 2, "op": "put", "key": 8193, "value": "dict-1-rel-1"}
+{"id": 3, "op": "put", "key": 16385, "value": "dict-2-rel-1"}
+{"id": 4, "op": "put", "key": 24577, "value": "dict-3-rel-1"}
+{"id": 5, "op": "put", "key": 32769, "value": "dict-4-rel-1"}
+{"id": 6, "op": "put", "key": 65537, "value": "dict-8-rel-1"}
+{"id": 7, "op": "put", "key": 131073, "value": "dict-16-rel-1"}
+{"id": 8, "op": "put", "key": 1048577, "value": "dict-128-rel-1"}
+{"id": 9, "op": "get", "key": 7}
+{"id": 10, "op": "get", "key": 8193}
+{"id": 11, "op": "get", "key": 16385}
+{"id": 12, "op": "get", "key": 24577}
+{"id": 13, "op": "get", "key": 32769}
+{"id": 14, "op": "get", "key": 65537}
+{"id": 15, "op": "get", "key": 131073}
+{"id": 16, "op": "get", "key": 1048577}
+{"id": 17, "op": "put", "key": 8193, "value": "dict-1-atualizado"}
+{"id": 18, "op": "get", "key": 8193}
+{"id": 19, "op": "delete", "key": 16385}
+{"id": 20, "op": "get", "key": 16385}
+{"id": 21, "op": "put", "key": 16385, "value": "dict-2-reinserido"}
+{"id": 22, "op": "get", "key": 16385}
+{"id": 23, "op": "delete", "key": 1048577}
+{"id": 24, "op": "get", "key": 1048577}
+{"id": 25, "op": "verify"}

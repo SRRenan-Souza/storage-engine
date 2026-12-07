@@ -117,7 +117,61 @@ rm -rf ./data/demo
 diff /tmp/mixed.out.jsonl data/output/mixed.jsonl
 ```
 
-### Testes do grupo
+### Execução rápida dos testes
+
+Para executar tudo e ver um resumo no terminal:
+
+```bash
+./test.sh
+# equivalente:
+make test
+```
+
+O script executa os testes públicos, os testes próprios do grupo e os workloads
+versionados, mostrando uma linha por caso:
+
+```text
+Storage Engine — testes
+compilando/verificando binário...
+
+Persistência pública
+  PASS  public/setup                       8/8
+  PASS  public/restart                     5/5
+
+Testes do grupo
+  PASS  grupo/01_sobrescrita              11/11
+  ...
+  PASS  grupo/06_spaced                   25/25
+
+Workloads versionados (data/input)
+  PASS  data/mixed                        30/30
+  WARN  data/spaced                       24/24  saída confere, mas o engine saiu com código 1
+  PASS  data/splits                       23/23
+
+Resumo: 10 passaram, 1 avisos, 0 falharam.
+```
+
+- `PASS`: saída igual ao esperado e código de saída `0`.
+- `WARN`: saída igual ao esperado, mas o engine saiu com código diferente de `0`.
+- `FAIL`: alguma resposta divergiu; o script mostra a linha e o log da execução.
+- Código de saída do script: `0` se não houver `FAIL`, `1` se houver falha (ou aviso
+  com `--strict`), `2` para erro de uso/estrutura.
+
+Opções úteis:
+
+```bash
+./test.sh --list       # lista os casos disponíveis
+./test.sh public       # roda só a persistência pública
+./test.sh grupo        # roda só os testes do grupo
+./test.sh data         # roda só os workloads versionados
+./test.sh --keep       # mantém saídas e data-dirs temporários para inspeção
+./test.sh --strict     # trata WARN como falha
+```
+
+Com `--keep`, o caminho do diretório temporário é impresso no final; dentro dele há um
+`.out.jsonl` por caso e os data-dirs com `pages.db`, `indexes.db` e `identifiers.db`.
+
+### Testes públicos de persistência
 
 O comparador `tests/check_results.py` confronta a saída com a resposta esperada:
 
@@ -156,6 +210,7 @@ bash tests/run_group_tests.sh
 | `03_persistencia_restart.jsonl` | Reinício no MESMO `--data-dir`: confirma persistência, remoção persistida, reinserção e VERIFY |
 | `04_split.jsonl` | 120 chaves com valores de 500 bytes, forçando divisão de páginas; depois GET de todas e VERIFY |
 | `05_misto.jsonl` | Sequência mista: GET/DELETE de chave inexistente, PUT, sobrescrita, remoção, reinserção e VERIFY |
+| `06_spaced.jsonl` | Chaves espalhadas por dicionários diferentes (bloco 0), com sobrescrita, remoção, reinserção e VERIFY |
 
 Cada caso tem um `.expected.jsonl` ao lado. Para rodar manualmente um caso:
 
@@ -168,7 +223,7 @@ python3 tests/check_results.py \
 ```
 
 **Testes:** os dois testes de persistência passam (`8/8` e `5/5` respostas
-conferidas), incluindo as linhas de `verify`. Os cinco testes próprios do grupo
+conferidas), incluindo as linhas de `verify`. Os seis testes próprios do grupo
 (`tests/grupo/`, via `tests/run_group_tests.sh`) também passam. Os três workloads
 versionados coincidem com as saídas de `data/output`; o `spaced.jsonl` usa chaves
 altas e, em sistemas de arquivos com limite de tamanho (ex.: ext4), pode terminar em
