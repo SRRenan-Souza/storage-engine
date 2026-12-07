@@ -1,0 +1,24 @@
+{"id":1,"op":"put","key":7,"value":"registro inicial"}
+{"id":2,"op":"put","key":281474976710977,"value":"Maria Oliveira"}
+{"id":3,"op":"put","key":4294967419,"value":"Rua A, 15"}
+{"id":4,"op":"put","key":4222124650660839,"value":"555-0101"}
+{"id":5,"op":"get","key":281474976710977}
+{"id":6,"op":"put","key":700,"value":"valor proximo ao inicio"}
+{"id":7,"op":"put","key":1103806595528,"value":"valor distante no mesmo bloco"}
+{"id":8,"op":"get","key":7}
+{"id":9,"op":"put","key":844424930132622,"value":"Rio de Janeiro"}
+{"id":10,"op":"get","key":1103806595528}
+{"id":11,"op":"put","key":2534374302024667,"value":"contato@exemplo.com"}
+{"id":12,"op":"get","key":4222124650660839}
+{"id":13,"op":"put","key":281474976710977,"value":"Maria O. - atualizado"}
+{"id":14,"op":"get","key":281474976710977}
+{"id":15,"op":"delete","key":4294967419}
+{"id":16,"op":"get","key":4294967419}
+{"id":17,"op":"get","key":2534374302024667}
+{"id":18,"op":"put","key":4294967419,"value":"registro recriado"}
+{"id":19,"op":"get","key":844424930132622}
+{"id":20,"op":"delete","key":7}
+{"id":21,"op":"get","key":7}
+{"id":22,"op":"get","key":700}
+{"id":23,"op":"put","key":4222124650660839,"value":"555-0199"}
+{"id":24,"op":"get","key":4222124650660839}

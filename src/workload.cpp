@@ -17,7 +17,6 @@ Reader::Reader(const std::filesystem::path& path)
     }
 }
 
-
 // [Acesso]
 const std::filesystem::path&
 Reader::get_path() const noexcept{
@@ -126,7 +125,7 @@ Reader::parse(const nlohmann::json& value){
 
     if (key.is_number_integer() && !key.is_number_unsigned()){
         if (key.get<int64_t>() < 0){
-            error.message = "O campo key não pode ser negativo.";
+            error.message = "o campo key não pode ser negativo.";
             return std::unexpected(std::move(error));
         }
     }
@@ -152,54 +151,71 @@ Reader::parse(const nlohmann::json& value){
     return request;
 }
 
-// [Leitura incremental]
+// Leitura incremental.
 std::expected<std::optional<Operation::Request>, Error>
 Reader::next(){
 
     std::string line;
 
-    while (std::getline(file, line)){
-
-        ++line_number;
-
-        // Ignora linhas vazias.
-        if (line.find_first_not_of(" \t\r") == std::string::npos)
-            continue;
-
-        nlohmann::json value;
-
-        // Converte a linha para JSON.
-        try{
-            value = nlohmann::json::parse(line);
-        }
-        catch (const std::exception& exception){
+    if (!std::getline(file, line)){
+        if (file.bad()){
             Error error;
-            error.line = line_number;
-            error.message = exception.what();
+            error.line = line_number + 1;
+            error.message = "Falha de leitura do workload.";
 
             return std::unexpected(std::move(error));
         }
 
-        // Valida e converte para uma requisição.
-        auto result = parse(value);
-
-        if (!result)
-            return std::unexpected(result.error());
-
-        return std::optional<Operation::Request>{
-            std::move(*result)
-        };
+        return std::optional<Operation::Request>{};
     }
 
-    if (file.bad()){
+    ++line_number;
+
+    // Não permite linhas vazias ou contendo apenas espaços em branco.
+    if (line.find_first_not_of(" \t\r") == std::string::npos){
         Error error;
-        error.line = line_number + 1;
-        error.message = "Falha de leitura do workload.";
+        error.line = line_number;
+        error.message = "A linha do workload não pode estar vazia.";
 
         return std::unexpected(std::move(error));
     }
 
-    return std::optional<Operation::Request>{};
+    nlohmann::json value;
+
+    // Converte a linha para JSON e trata EOF inesperado separadamente.
+    try{
+        value = nlohmann::json::parse(line);
+    }
+    catch (const nlohmann::json::parse_error& exception){
+        Error error;
+        error.line = line_number;
+
+        if (exception.id == 101){
+            error.message = "Fim de arquivo (EOF) inesperado ao analisar JSON.";
+        }
+        else{
+            error.message = "JSON inválido na linha do workload.";
+        }
+
+        return std::unexpected(std::move(error));
+    }
+    catch (const std::exception&){
+        Error error;
+        error.line = line_number;
+        error.message = "Erro inesperado ao analisar JSON.";
+
+        return std::unexpected(std::move(error));
+    }
+
+    // Valida e converte para uma requisição.
+    auto result = parse(value);
+
+    if (!result)
+        return std::unexpected(result.error());
+
+    return std::optional<Operation::Request>{
+        std::move(*result)
+    };
 }
 
 }

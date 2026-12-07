@@ -6,7 +6,7 @@ BIN_DIR="$SCRIPT_DIR/bin"
 TARGET="$BIN_DIR/storage-engine"
 
 CXX="${CXX:-g++}"
-CXXFLAGS=(-std=c++23 -Wall -Wextra -Wpedantic -O2)
+CXXFLAGS=(-std=c++23 -O2)
 
 # Localiza o diretório de dados.
 DATA_DIR=""
@@ -26,7 +26,7 @@ fi
 
 mkdir -p -- "$DATA_DIR"
 
-# Compilação.
+# Localiza fontes.
 mapfile -d '' SOURCES < <(
     find "$SCRIPT_DIR/src" -type f -name '*.cpp' -print0 | sort -z
 )
@@ -36,12 +36,33 @@ if ((${#SOURCES[@]} == 0)); then
     exit 1
 fi
 
-mkdir -p "$BIN_DIR"
+# Verifica se é necessário compilar.
+needs_build=0
 
-"$CXX" "${CXXFLAGS[@]}" \
-    -I"$SCRIPT_DIR/include" \
-    "${SOURCES[@]}" \
-    -o "$TARGET"
+if [[ ! -x "$TARGET" ]]; then
+    needs_build=1
+else
+    while IFS= read -r -d '' dep; do
+        if [[ "$dep" -nt "$TARGET" ]]; then
+            needs_build=1
+            break
+        fi
+    done < <(
+        {
+            printf '%s\0' "${BASH_SOURCE[0]}"
+            find "$SCRIPT_DIR/src" "$SCRIPT_DIR/include" -type f \( -name '*.cpp' -o -name '*.hpp' -o -name '*.h' \) -print0
+        } 2>/dev/null
+    )
+fi
+
+if ((needs_build == 1)); then
+    mkdir -p "$BIN_DIR"
+
+    "$CXX" "${CXXFLAGS[@]}" \
+        -I"$SCRIPT_DIR/include" \
+        "${SOURCES[@]}" \
+        -o "$TARGET"
+fi
 
 # Execução.
 exec "$TARGET" "$@"

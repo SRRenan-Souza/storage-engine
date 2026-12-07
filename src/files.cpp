@@ -51,7 +51,7 @@ FileManager::initialize(){
             return std::unexpected(Error::WRITE_ERROR);
     }
 
-    // Cria os arquivos se necessário, sem alterar o conteúdo.
+    // Cria os arquivos de dados, sem alterar o conteúdo.
     for (const auto& path : {pages_file, indexes_file}){
         Fd fd(::open(path.c_str(), O_WRONLY | O_CREAT | O_CLOEXEC, 0644));
 

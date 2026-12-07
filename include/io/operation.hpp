@@ -49,7 +49,6 @@ struct Request{
 struct Result{
     uint64_t id;
     Status status;
-
     std::optional<std::string> value;
     std::optional<std::string> message;
 };

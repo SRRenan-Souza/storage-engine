@@ -6,8 +6,8 @@
 #include <unordered_set>
 
 /*
- * Comandos da linha de comando
- * Define os modos de operação suportados pelo executável.
+- Comandos da linha de comando
+- Define os modos de operação suportados pelo executável.
  */
 enum class Command{
     RUN,
@@ -15,9 +15,9 @@ enum class Command{
 };
 
 /*
- * Argumentos
- * Armazena o comando selecionado e os caminhos de diretório de 
- * dados, arquivo de workload de entrada e arquivo de resultados.
+- Argumentos
+- Armazena o comando selecionado e os caminhos de diretório de 
+- dados, arquivo de workload de entrada e arquivo de resultados.
  */
 struct Arguments{
     Command command = Command::RUN;
@@ -28,9 +28,8 @@ struct Arguments{
 };
 
 /*
- * Parser de argumentos
- * Interpreta '--data-dir', '--input' e '--output' (opcional no modo
- * RUN, derivando '<input>_result.jsonl') e o subcomando 'verify'.
+- Parser de argumentos
+- Interpreta '--data-dir', '--input' e '--output' e o subcomando 'verify'.
  */
 inline std::optional<Arguments>
 parse_arguments(int argc, char* argv[]){
@@ -88,14 +87,8 @@ parse_arguments(int argc, char* argv[]){
         return std::nullopt;
 
     if (args.command == Command::RUN){
-        if (args.input.empty())
+        if (args.input.empty() || args.output.empty())
             return std::nullopt;
-
-        // Criação de um diretório de saída, caso inexistente.
-        if (args.output.empty()){
-            args.output = args.input.parent_path() /
-                          (args.input.stem().string() + "_result.jsonl");
-        }
     }
 
     return args;

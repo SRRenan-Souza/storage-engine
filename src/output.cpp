@@ -17,7 +17,7 @@ Writer::Writer(std::ostream& stream)
 std::expected<void, Error>
 Writer::write(const Operation::Result& result){
 
-    nlohmann::json output{
+    nlohmann::ordered_json output{
         {"id", result.id}
     };
 
@@ -37,7 +37,7 @@ Writer::write(const Operation::Result& result){
 
         case Operation::Status::ERROR:
             output["status"]  = "error";
-            output["message"] = result.message.value_or("ERRO DESCONHECIDO");
+            output["message"] = result.message.value_or("Erro desconhecido.");
             break;
     }
 

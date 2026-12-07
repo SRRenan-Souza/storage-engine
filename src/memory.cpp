@@ -341,36 +341,6 @@ Memory::remove_dict(Dictionary& dict){
 
 
 /*
- * Encerramento e persistência
- * Grava páginas 'dirty' antes dos dicionários 'dirty' e limpa os 
- * buffers apenas após todas as escritas concluírem sem erro.
- */
-std::expected<void, Error>
-Memory::close(){
-
-    for (const auto& [page_id, cache] : pages){
-        if (cache.is_dirty()){
-            if (auto result = file_manager.save_page(cache.object); !result)
-                return std::unexpected(result.error());
-        }
-    }
-
-    for (const auto& [composed_key, cache] : dictionaries){
-        if (cache.is_dirty()){
-            if (auto result = file_manager.save_dict(cache.object); !result)
-                return std::unexpected(result.error());
-        }
-    }
-
-    // Liberação dos buffers.
-    pages.clear();
-    dictionaries.clear();
-
-    return {};
-}
-
-
-/*
  * Consumo estimado em memória
  * Calcula o tamanho total ocupado pelos 
  * caches de páginas e dicionários.
@@ -641,6 +611,36 @@ Memory::refresh_index(const Page& page, uint64_t key){
 
     if (*changed)
         mark_dict(dict->composed_key());
+
+    return {};
+}
+
+
+/*
+ * Encerramento e persistência
+ * Grava páginas 'dirty' antes dos dicionários 'dirty' e limpa os 
+ * buffers apenas após todas as escritas concluírem sem erro.
+ */
+std::expected<void, Error>
+Memory::close(){
+
+    for (const auto& [page_id, cache] : pages){
+        if (cache.is_dirty()){
+            if (auto result = file_manager.save_page(cache.object); !result)
+                return std::unexpected(result.error());
+        }
+    }
+
+    for (const auto& [composed_key, cache] : dictionaries){
+        if (cache.is_dirty()){
+            if (auto result = file_manager.save_dict(cache.object); !result)
+                return std::unexpected(result.error());
+        }
+    }
+
+    // Liberação dos buffers.
+    pages.clear();
+    dictionaries.clear();
 
     return {};
 }

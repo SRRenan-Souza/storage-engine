@@ -1,0 +1,30 @@
+{"id":1,"op":"put","key":10,"value":"Ana Souza"}
+{"id":2,"op":"put","key":20,"value":"+55 21 98888-1234"}
+{"id":3,"op":"put","key":30,"value":"Rua das Flores, 125"}
+{"id":4,"op":"get","key":20}
+{"id":5,"op":"put","key":10,"value":"Ana Carolina Souza"}
+{"id":6,"op":"get","key":10}
+{"id":7,"op":"delete","key":30}
+{"id":8,"op":"get","key":30}
+{"id":9,"op":"put","key":40,"value":"Carlos Mendes"}
+{"id":10,"op":"get","key":40}
+{"id":11,"op":"put","key":20,"value":"+55 21 97777-4321"}
+{"id":12,"op":"get","key":30}
+{"id":13,"op":"get","key":20}
+{"id":14,"op":"delete","key":10}
+{"id":15,"op":"put","key":30,"value":"Av. Brasil, 900 - Centro"}
+{"id":16,"op":"get","key":10}
+{"id":17,"op":"get","key":30}
+{"id":18,"op":"put","key":40,"value":"Carlos M. - contato atualizado"}
+{"id":19,"op":"delete","key":20}
+{"id":20,"op":"get","key":40}
+{"id":21,"op":"put","key":10,"value":"Ana Souza, 24 anos"}
+{"id":22,"op":"get","key":20}
+{"id":23,"op":"get","key":10}
+{"id":24,"op":"delete","key":40}
+{"id":25,"op":"get","key":40}
+{"id":26,"op":"put","key":20,"value":"contato@example.com"}
+{"id":27,"op":"get","key":20}
+{"id":28,"op":"delete","key":30}
+{"id":29,"op":"put","key":30,"value":"Niteroi - RJ"}
+{"id":30,"op":"get","key":30}

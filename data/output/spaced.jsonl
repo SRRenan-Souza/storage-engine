@@ -1,0 +1,24 @@
+{"id":1,"status":"ok"}
+{"id":2,"status":"ok"}
+{"id":3,"status":"ok"}
+{"id":4,"status":"ok"}
+{"id":5,"status":"ok","value":"Maria Oliveira"}
+{"id":6,"status":"ok"}
+{"id":7,"status":"ok"}
+{"id":8,"status":"ok","value":"registro inicial"}
+{"id":9,"status":"ok"}
+{"id":10,"status":"ok","value":"valor distante no mesmo bloco"}
+{"id":11,"status":"ok"}
+{"id":12,"status":"ok","value":"555-0101"}
+{"id":13,"status":"ok"}
+{"id":14,"status":"ok","value":"Maria O. - atualizado"}
+{"id":15,"status":"ok"}
+{"id":16,"status":"not_found"}
+{"id":17,"status":"ok","value":"contato@exemplo.com"}
+{"id":18,"status":"ok"}
+{"id":19,"status":"ok","value":"Rio de Janeiro"}
+{"id":20,"status":"ok"}
+{"id":21,"status":"not_found"}
+{"id":22,"status":"ok","value":"valor proximo ao inicio"}
+{"id":23,"status":"ok"}
+{"id":24,"status":"ok","value":"555-0199"}
