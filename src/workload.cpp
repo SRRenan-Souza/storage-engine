@@ -99,6 +99,12 @@ Reader::parse(const nlohmann::json& value){
     else if (name == "delete"){
         request.type = Operation::Type::DELETE;
     }
+    else if (name == "verify"){
+        request.type = Operation::Type::VERIFY;
+
+        // VERIFY não exige chave nem valor.
+        return request;
+    }
     else{
         // Operação desconhecida não invalida o workload.
         return request;

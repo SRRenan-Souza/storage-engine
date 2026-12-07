@@ -18,6 +18,16 @@ Operation::execute(
         };
     }
 
+    // Falha de verificação: reportada como erro da própria operação.
+    if (request.type == Type::VERIFY && !result){
+        return Result{
+            request.id,
+            Status::FAILURE,
+            std::nullopt,
+            error_name(result.error())
+        };
+    }
+
     // Operação executada com êxito.
     if (result){
         return Result{

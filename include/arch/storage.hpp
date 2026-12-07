@@ -30,6 +30,8 @@ namespace Engine{
  */
 class Storage{
 private:
+    std::filesystem::path directory;
+
     Memory memory;
     IdManager identifier;
     
@@ -49,6 +51,10 @@ public:
 
     std::expected<void, Error>
     remove(uint64_t key);
+
+    // [Verificação]: integridade dos arquivos persistentes.
+    std::expected<void, Error>
+    verify();
     
     std::expected<void, Error>
     close();

@@ -111,7 +111,7 @@ int main(int argc, char* argv[]){
                     break;
 
                 case Operation::Type::VERIFY:
-                // Implementação futura.
+                    result = storage.verify();
                     break;
 
                 // Operação inválida.

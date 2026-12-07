@@ -1,11 +1,5 @@
 # Storage Engine — Estrutura de Dados II (UFRRJ)
 
-> **Estado do commit `56cdac8`:** há uma regressão em `Storage::initialize()`
-> (`src/storage.cpp`) que impede a inicialização do motor. Em diretório novo, o
-> primeiro PUT/GET/DELETE falha e o processo sai com código `1`. Correção:
-> trocar `if (!initialized)` por `if (initialized)`. Detalhes em
-> [Limitações](#5-limitações-conhecidas).
-
 ## 1. Integrantes e identificação
 
 | Item | Informação |
@@ -28,11 +22,11 @@ sequencialmente, na ordem do arquivo de entrada.
 | `PUT` | Insere ou sobrescreve o valor da chave; divide a página se necessário | `{"id":N,"status":"ok"}` |
 | `GET` | Recupera o valor; chave inexistente retorna `not_found` | `{"id":N,"status":"ok","value":"..."}` ou `{"id":N,"status":"not_found"}` |
 | `DELETE` | Remove a chave; chave inexistente retorna `not_found`; a chave pode ser reinserida depois | `{"id":N,"status":"ok"}` ou `{"id":N,"status":"not_found"}` |
-| `VERIFY` | **Não implementado**: o parser não reconhece `verify` e responde como operação desconhecida | `{"error":"UNKNOWN_OPERATION: verify","id":N,"status":"error"}` |
+| `VERIFY` | Verifica a estrutura dos arquivos persistentes lendo-os diretamente, sem carregar páginas no cache | `{"id":N,"status":"ok"}` ou `{"id":N,"status":"error","error":"CORRUPTED_FILE"}` |
 
 Erros operacionais não fatais usam `{"error":"CODIGO","id":N,"status":"error"}`, por
 exemplo `LARGE_RECORD`. O contrato da disciplina pede o campo `message`; a
-implementação atual usa `error` (ver limitações).
+implementação atual usa `error`.
 
 ### Entrada e saída
 
@@ -130,11 +124,12 @@ Há também três workloads em `data/input` com saídas em `data/output`
 (`workload.jsonl`, `split_paginas.jsonl` e `troca_buffers.jsonl`); o mesmo comando de
 comparação pode ser usado.
 
-**Estado atual dos testes:** os testes de persistência não passam como estão
-versionados. Primeiro porque a inicialização está bloqueada; depois da correção,
-porque os `.expected.jsonl` esperam `{"status":"ok"}` para `verify`, mas a
-implementação responde `UNKNOWN_OPERATION`. Os três workloads versionados coincidem
-com as saídas de `data/output` quando executados com a correção de inicialização.
+**Testes:** os dois testes de persistência passam (`8/8` e `5/5` respostas
+conferidas), incluindo as linhas de `verify`. Os três workloads versionados também
+coincidem integralmente com as saídas de `data/output`. O `VERIFY` valida apenas o
+estado já gravado nos arquivos; operações ainda pendentes no cache não são
+consideradas. Arquivos com página/dicionário corrompidos ou tamanho inválido produzem
+`CORRUPTED_FILE`/`INVALID_FILE_SIZE` sem interromper o restante do lote.
 
 ## 4. Arquitetura e arquivos persistentes
 
@@ -150,6 +145,7 @@ com as saídas de `data/output` quando executados com a correção de inicializa
 | `arch/identifier` | Alocação, reutilização e persistência dos ids de página |
 | `meta/pagination` | Página de 8 KiB, slots ordenados, split, remoção e compactação |
 | `meta/indexing` | Dicionário de mappings e partição do espaço de chaves |
+| `arch/verify` | Verificação estrutural direta de `pages.db`, `indexes.db` e `identifiers.db`, sem usar o cache |
 | `error/`, `utils/` | Códigos de erro, diagnósticos e utilitários de leitura/escrita binária |
 
 ```mermaid
@@ -160,12 +156,16 @@ flowchart TD
     B --> E[Storage]
     E --> F[Memory]
     E --> G[IdManager]
+    E --> V[Verifier]
     F --> H[FileManager]
     F --> I[Page]
     F --> J[Dictionary]
     H --> K[(pages.db)]
     H --> L[(indexes.db)]
     G --> M[(identifiers.db)]
+    V -. lê direto .-> K
+    V -. lê direto .-> L
+    V -. lê direto .-> M
 ```
 
 ### Arquivos
@@ -213,17 +213,20 @@ relative = key & 8191
 **`identifiers.db`** — `next_id` (uint64), `count` (uint64) e a pilha de `count` ids
 livres (uint64). Ids de páginas descartadas são reutilizados.
 
+O `VERIFY` abre os três arquivos somente para leitura e valida tamanhos, cabeçalhos,
+slots, registros, mappings e a pilha de ids sem construir `Page`/`Dictionary` nem
+inserir nada no cache.
+
 Páginas e dicionários alterados ficam `dirty` no cache; são gravados na evicção e no
 fechamento (páginas antes dos dicionários). Não há `fsync` no fechamento, journal nem
 recuperação após crash.
 
 ## 5. Limitações conhecidas
 
-- **Inicialização bloqueada (commit atual).** `Storage::initialize()` retorna antes de
-  chamar `Memory::initialize()` e `IdManager::initialize()`. Correção:
-  `if (initialized) return {};` em `src/storage.cpp`. Sem ela, o motor não opera.
-- **`VERIFY` não implementado.** O parser só reconhece `put`, `get` e `delete`;
-  `verify` responde `UNKNOWN_OPERATION`. Os testes de persistência esperam `ok`.
+- **O `VERIFY` não considera o cache.** Ele valida o estado já gravado em disco; um
+  `PUT` ainda pendente no cache pode não aparecer na verificação. Além disso, se
+  `identifiers.db` estiver inválido a ponto de o `IdManager` falhar na inicialização,
+  o processo encerra antes de chegar ao `VERIFY`.
 - **Campo de erro divergente do contrato.** A saída usa `error`; o contrato pede
   `message`.
 - **Valor vazio quebra o GET.** PUT `""` é aceito, mas o registro tem 8 bytes e
@@ -237,7 +240,8 @@ recuperação após crash.
   `INVALID_MAPPING`.
 - **Chaves altas geram offsets enormes.** `key = 2^48`, por exemplo, endereça
   ~176 TB em `indexes.db`; o limite prático depende do tamanho máximo de arquivo do
-  sistema de arquivos.
+  sistema de arquivos. Como o `VERIFY` percorre os arquivos sequencialmente, um
+  arquivo esparso gigante também torna a verificação inviável.
 - **Sem recuperação após crash e sem concorrência.** Não há WAL, `fsync` por operação
   ou lock de arquivo; dois processos no mesmo `--data-dir` podem corromper o estado.
 - **Dependência de Linux/POSIX e endianness nativa.** Os arquivos gravam inteiros na

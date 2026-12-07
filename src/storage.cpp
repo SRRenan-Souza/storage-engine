@@ -1,5 +1,6 @@
 #include <utility>
 #include "arch/storage.hpp"
+#include "arch/verify.hpp"
 
 namespace Engine{
 
@@ -8,7 +9,8 @@ namespace Engine{
  *  Inicializa o gerenciador de memória e o identificador de páginas.
  */
 Storage::Storage(const std::filesystem::path& directory)
-    : memory(directory),
+    : directory(directory),
+      memory(directory),
       identifier(directory){}
 
 
@@ -19,7 +21,7 @@ Storage::Storage(const std::filesystem::path& directory)
 std::expected<void, Error>
 Storage::initialize(){
 
-    if (!initialized)
+    if (initialized)
         return {};
 
     if (auto r = memory.initialize(); !r)
@@ -220,6 +222,20 @@ Storage::remove(uint64_t key){
         return std::unexpected(r.error());
 
     return {};
+}
+
+
+/*
+ *  Verificação
+ *  Lê os arquivos diretamente, sem carregar páginas no cache.
+ */
+std::expected<void, Error>
+Storage::verify(){
+
+    if (!initialized)
+        return std::unexpected(Error::FILE_ERROR);
+
+    return Verifier(directory).run();
 }
 
 
