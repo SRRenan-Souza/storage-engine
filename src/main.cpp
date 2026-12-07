@@ -1,5 +1,4 @@
 
-#include <expected>
 #include <exception>
 #include <filesystem>
 #include <fstream>
@@ -18,78 +17,23 @@
 
 namespace{
 
-/*
- * Despacho de operação
- * Envia uma requisição lida do workload para o motor.
- */
-std::expected<Operation::Result, Operation::Failure>
-dispatch_operation(
-    Engine::Storage& storage,
-    const Operation::Request& request
-){
-    std::expected<void, Engine::Error> result;
-    std::optional<std::string> value;
-
-    switch (request.type){
-
-        // Inserção de registro.
-        case Operation::Type::PUT:
-            result = storage.put(
-                *request.key,
-                *request.value
-            );
-            break;
-
-        // Recuperação de registro.
-        case Operation::Type::GET:{
-            auto read = storage.get(*request.key);
-
-            if (read)
-                value = std::move(read->value);
-            else
-                result = std::unexpected(read.error());
-
-            break;
-        }
-
-        // Exclusão de registro.
-        case Operation::Type::DELETE:
-            result = storage.remove(*request.key);
-            break;
-
-        // Verificação de integridade.
-        case Operation::Type::VERIFY:
-            result = storage.verify();
-            break;
-
-        // Operação inválida.
-        case Operation::Type::INVALID:
-            return std::unexpected(Operation::Failure{
-                "Operação inválida.",
-                true
-            });
-    }
-
-    return Operation::execute(
-        request,
-        std::move(result),
-        std::move(value)
-    );
+std::string problem(const std::exception& error){
+    return error.what()[0] == '\0'
+        ? std::string("erro desconhecido")
+        : std::string(error.what());
 }
 
 }
-
 
 /*
  * Ponto de entrada da aplicação
- * Valida argumentos, inicializa o motor, executa 'verify' ou o
- * workload em JSONL e encerra arquivos e armazenamento com segurança.
+ * Valida argumentos, inicializa o motor, executa o workload em JSONL
+ * (ou o comando verify) e encerra os arquivos e o armazenamento.
  */
 int main(int argc, char* argv[]){
 
     auto arguments = parse_arguments(argc, argv);
 
-    // Comandos disponíveis.
     if (!arguments){
         std::cerr
             << "Comandos:\n"
@@ -104,7 +48,6 @@ int main(int argc, char* argv[]){
     const Arguments& args = *arguments;
 
     try{
-
         // Inicialização do motor de armazenamento.
         Engine::Storage storage(args.data_dir);
 
@@ -112,8 +55,8 @@ int main(int argc, char* argv[]){
 
         if (!initialized){
             std::cerr
-                << "Erro ao inicializar armazenamento: "
-                << Engine::describe(initialized.error())
+                << "MAIN: erro ao inicializar armazenamento: "
+                << Engine::error_message(initialized.error())
                 << '\n';
 
             return 1;
@@ -122,24 +65,20 @@ int main(int argc, char* argv[]){
         bool fatal_error = false;
 
         if (args.command == Command::VERIFY){
-
             auto verified = storage.verify();
 
             if (!verified){
-                const auto error = verified.error();
-
                 std::cerr
-                    << "Falha na verificação do armazenamento: "
-                    << Engine::describe(error)
+                    << "MAIN: falha na verificação do armazenamento: "
+                    << Engine::error_message(verified.error())
                     << '\n';
 
-                fatal_error = Engine::is_fatal(error);
+                fatal_error = Engine::is_fatal(verified.error());
             }
         }
         else{
-
+            // Diretório do arquivo de saída.
             std::error_code ec;
-
             const std::filesystem::path output_dir =
                 args.output.parent_path();
 
@@ -148,14 +87,13 @@ int main(int argc, char* argv[]){
 
             if (ec){
                 std::cerr
-                    << "Não foi possível criar o diretório de saída: "
+                    << "OUTPUT: não foi possível criar o diretório de saída: "
                     << ec.message()
                     << '\n';
 
                 fatal_error = true;
             }
             else{
-
                 std::ofstream results_file(
                     args.output,
                     std::ios::out | std::ios::trunc
@@ -163,73 +101,214 @@ int main(int argc, char* argv[]){
 
                 if (!results_file){
                     std::cerr
-                        << "Não foi possível abrir o arquivo de resultados: "
+                        << "OUTPUT: não foi possível abrir o arquivo de resultados: "
                         << args.output.string()
                         << '\n';
 
                     fatal_error = true;
                 }
                 else{
-
-                    Workload::Reader workload(args.input);
                     Output::Writer output(results_file);
 
-                    bool running = true;
+                    std::optional<Workload::Reader> workload;
 
-                    while (running){
+                    try{
+                        workload.emplace(args.input);
+                    }
+                    catch (const std::exception& error){
+                        std::cerr
+                            << "WORKLOAD: "
+                            << problem(error)
+                            << '\n';
 
-                        auto next = workload.next();
+                        fatal_error = true;
+                    }
 
-                        if (!next){
-                            const auto& error = next.error();
+                    if (workload){
+                        // Traduz Engine::Error para o estado da resposta.
+                        auto translate = [&](uint64_t id, Engine::Error error){
+                            if (Engine::is_fatal(error)){
+                                fatal_error = true;
 
-                            std::cerr
-                                << error.message
-                                << '\n';
+                                return Operation::Result{
+                                    id,
+                                    Operation::Status::ERROR,
+                                    std::nullopt,
+                                    Engine::error_message(error)
+                                };
+                            }
 
-                            fatal_error = true;
-                            running = false;
-                        }
-                        else if (!next->has_value()){
-                            running = false;
-                        }
-                        else{
+                            return Operation::Result{
+                                id,
+                                Operation::Status::NOT_FOUND,
+                                std::nullopt,
+                                std::nullopt
+                            };
+                        };
+
+                        // Escrita de uma resposta.
+                        auto write = [&](const Operation::Result& result){
+                            auto written = output.write(result);
+
+                            if (!written){
+                                std::cerr
+                                    << "OUTPUT: "
+                                    << written.error().message
+                                    << '\n';
+
+                                fatal_error = true;
+                                return false;
+                            }
+
+                            return true;
+                        };
+
+                        bool running = true;
+
+                        while (running){
+                            auto next = workload->next();
+
+                            if (!next){
+                                const auto& error = next.error();
+                                const std::string message =
+                                    error.message.empty()
+                                        ? std::string("erro de leitura")
+                                        : error.message;
+
+                                std::cerr
+                                    << "WORKLOAD: linha "
+                                    << error.line
+                                    << ": "
+                                    << message
+                                    << '\n';
+
+                                fatal_error = true;
+
+                                // Sem id não há resposta possível.
+                                if (!error.id){
+                                    running = false;
+                                    break;
+                                }
+
+                                Operation::Result result{
+                                    *error.id,
+                                    Operation::Status::ERROR,
+                                    std::nullopt,
+                                    "WORKLOAD: " + message
+                                };
+
+                                if (!write(result))
+                                    running = false;
+
+                                continue;
+                            }
+
+                            if (!next->has_value()){
+                                running = false;
+                                break;
+                            }
 
                             Operation::Request request =
                                 std::move(**next);
 
-                            auto processed = dispatch_operation(
-                                storage,
-                                request
-                            );
+                            Operation::Result result{
+                                request.id,
+                                Operation::Status::SUCCESS,
+                                std::nullopt,
+                                std::nullopt
+                            };
 
-                            if (!processed){
-                                std::cerr
-                                    << "Falha na operação "
-                                    << request.name
-                                    << ": "
-                                    << processed.error().message
-                                    << '\n';
+                            try{
+                                // A main decide qual operação executar.
+                                switch (request.type){
 
-                                fatal_error = processed.error().fatal;
-                                running = false;
-                            }
-                            else{
+                                    case Operation::Type::PUT:{
+                                        auto stored = storage.put(
+                                            *request.key,
+                                            *request.value
+                                        );
 
-                                auto written = output.write(*processed);
+                                        if (!stored)
+                                            result = translate(
+                                                request.id,
+                                                stored.error()
+                                            );
 
-                                if (!written){
-                                    std::cerr
-                                        << "Erro ao escrever resultado da operação "
-                                        << request.id
-                                        << ": "
-                                        << written.error().message
-                                        << '\n';
+                                        break;
+                                    }
 
-                                    fatal_error = true;
-                                    running = false;
+                                    case Operation::Type::GET:{
+                                        auto read = storage.get(*request.key);
+
+                                        if (read)
+                                            result.value =
+                                                std::move(read->value);
+                                        else
+                                            result = translate(
+                                                request.id,
+                                                read.error()
+                                            );
+
+                                        break;
+                                    }
+
+                                    case Operation::Type::DELETE:{
+                                        auto removed =
+                                            storage.remove(*request.key);
+
+                                        if (!removed)
+                                            result = translate(
+                                                request.id,
+                                                removed.error()
+                                            );
+
+                                        break;
+                                    }
+
+                                    case Operation::Type::VERIFY:{
+                                        auto verified = storage.verify();
+
+                                        if (!verified)
+                                            result = translate(
+                                                request.id,
+                                                verified.error()
+                                            );
+
+                                        break;
+                                    }
+
+                                    case Operation::Type::INVALID:
+                                        result.status =
+                                            Operation::Status::ERROR;
+                                        result.message =
+                                            "OPERACAO: Operação desconhecida: " +
+                                            request.name;
+                                        break;
                                 }
                             }
+                            catch (const std::exception& error){
+                                result = Operation::Result{
+                                    request.id,
+                                    Operation::Status::ERROR,
+                                    std::nullopt,
+                                    "EXCECAO: " + problem(error)
+                                };
+
+                                fatal_error = true;
+                            }
+                            catch (...){
+                                result = Operation::Result{
+                                    request.id,
+                                    Operation::Status::ERROR,
+                                    std::nullopt,
+                                    "EXCECAO: erro desconhecido"
+                                };
+
+                                fatal_error = true;
+                            }
+
+                            if (!write(result))
+                                running = false;
                         }
                     }
 
@@ -237,7 +316,7 @@ int main(int argc, char* argv[]){
 
                     if (!results_file){
                         std::cerr
-                            << "Erro ao fechar o arquivo de resultados: "
+                            << "OUTPUT: erro ao fechar o arquivo de resultados: "
                             << args.output.string()
                             << '\n';
 
@@ -252,8 +331,8 @@ int main(int argc, char* argv[]){
 
         if (!closed){
             std::cerr
-                << "Erro ao fechar armazenamento: "
-                << Engine::describe(closed.error())
+                << "MAIN: erro ao fechar armazenamento: "
+                << Engine::error_message(closed.error())
                 << '\n';
 
             fatal_error = true;
@@ -263,8 +342,15 @@ int main(int argc, char* argv[]){
     }
     catch (const std::exception& error){
         std::cerr
-            << "Exceção desconhecida: "
+            << "MAIN: "
+            << problem(error)
             << '\n';
+
+        return 1;
+    }
+    catch (...){
+        std::cerr
+            << "MAIN: exceção desconhecida\n";
 
         return 1;
     }

@@ -22,11 +22,17 @@ sequencialmente, na ordem do arquivo de entrada.
 | `PUT` | Insere ou sobrescreve o valor da chave; divide a página se necessário | `{"id":N,"status":"ok"}` |
 | `GET` | Recupera o valor; chave inexistente retorna `not_found` | `{"id":N,"status":"ok","value":"..."}` ou `{"id":N,"status":"not_found"}` |
 | `DELETE` | Remove a chave; chave inexistente retorna `not_found`; a chave pode ser reinserida depois | `{"id":N,"status":"ok"}` ou `{"id":N,"status":"not_found"}` |
-| `VERIFY` | Verifica a estrutura dos arquivos persistentes lendo-os diretamente, sem carregar páginas no cache | `{"id":N,"status":"ok"}` ou `{"id":N,"status":"error","error":"CORRUPTED_FILE"}` |
+| `VERIFY` | Verifica a estrutura dos arquivos persistentes lendo-os diretamente, sem carregar páginas no cache | `{"id":N,"status":"ok"}` ou `{"id":N,"status":"error","message":"ARQUIVO: Arquivo corrompido"}` |
 
-Erros operacionais não fatais usam `{"error":"CODIGO","id":N,"status":"error"}`, por
-exemplo `LARGE_RECORD`. O contrato da disciplina pede o campo `message`; a
-implementação atual usa `error`.
+As falhas são classificadas pela tabela de `Engine::Error`:
+
+- **não fatais** (registro, mapeamento ou dicionário não encontrado) → `not_found`;
+- **fatais** → `{"id":N,"status":"error","message":"PREFIXO: mensagem"}`.
+
+As mensagens predefinidas ficam em `include/error/failures.hpp` (prefixo, mensagem,
+etapa e gravidade). Casos fora da tabela usam os prefixos `OPERACAO`, `WORKLOAD`,
+`EXCECAO`, `MAIN` ou `OUTPUT` e descrevem apenas o problema. Uma falha fatal é
+respondida e o lote continua; ao final, o processo retorna código `1`.
 
 ### Entrada e saída
 
@@ -52,11 +58,12 @@ Saída correspondente:
 {"id":6,"status":"not_found"}
 ```
 
-Campos de entrada: `id` (inteiro não negativo), `op` (`put`, `get` ou `delete`),
-`key` (`uint64`) e `value` (string, obrigatória só em `put`). Campos de saída: `id`,
-`status` (`ok`, `not_found` ou `error`), `value` (em GET bem-sucedido) e `error`
-(em falhas). Linha malformada ou campo obrigatório ausente aborta o lote com código
-`1`; `op` desconhecida gera uma resposta de erro e o lote continua.
+Campos de entrada: `id` (inteiro não negativo), `op` (`put`, `get`, `delete` ou
+`verify`), `key` (`uint64`, exceto em `verify`) e `value` (string, obrigatória só em
+`put`). Campos de saída: `id`, `status` (`ok`, `not_found` ou `error`), `value` (em
+GET bem-sucedido) e `message` (em falhas). Linha malformada com `id` conhecido gera
+uma resposta de erro e o lote continua; sem `id`, o lote é interrompido com código
+`1`. `op` desconhecida gera uma resposta de erro e o lote continua.
 
 ## 3. Como executar
 
@@ -89,10 +96,18 @@ execução; `CXX=g++-13` permite trocar o compilador.
 | --- | --- |
 | `--data-dir` | Obrigatório; mantém os dados entre execuções |
 | `--input` | Obrigatório; arquivo JSONL de operações |
-| `--output` | Obrigatório; é truncado no início; o diretório pai precisa existir |
+| `--output` | Obrigatório no contrato; o parser também aceita omitir e deriva `<input>_result.jsonl`. O arquivo é truncado e o diretório pai é criado automaticamente |
 
-Código de saída `0` indica que o workload terminou (mesmo com `not_found`/`error`);
-`1` indica uso inválido, erro de parsing, falha de I/O ou erro fatal.
+Código de saída `0` indica que o workload terminou sem falhas fatais (respostas
+`not_found` e operações desconhecidas não mudam o código). Código `1` indica uso
+inválido, erro de parsing sem `id`, falha fatal da tabela, exceção, falha de I/O ou
+erro ao fechar arquivos/armazenamento.
+
+Também existe o subcomando direto de verificação, sem arquivo de saída:
+
+```bash
+./bin/storage-engine verify --data-dir ./data
+```
 
 Exemplo com o workload versionado (use um diretório de dados novo):
 
@@ -129,7 +144,8 @@ conferidas), incluindo as linhas de `verify`. Os três workloads versionados tam
 coincidem integralmente com as saídas de `data/output`. O `VERIFY` valida apenas o
 estado já gravado nos arquivos; operações ainda pendentes no cache não são
 consideradas. Arquivos com página/dicionário corrompidos ou tamanho inválido produzem
-`CORRUPTED_FILE`/`INVALID_FILE_SIZE` sem interromper o restante do lote.
+`message` com `ARQUIVO: Arquivo corrompido` ou `ARQUIVO: Tamanho de arquivo inválido`,
+sem interromper o restante do lote.
 
 ## 4. Arquitetura e arquivos persistentes
 
@@ -137,16 +153,19 @@ consideradas. Arquivos com página/dicionário corrompidos ou tamanho inválido 
 
 | Módulo | Responsabilidade |
 | --- | --- |
-| `src/main.cpp` | Lê argumentos, abre entrada/saída, inicializa o storage e executa o laço de operações |
-| `include/io/` | Leitura/validação do JSONL, representação de operações e escrita das respostas |
+| `src/main.cpp` | Lê argumentos, captura erros/exceções, decide qual operação executar no `Storage` e monta as respostas |
+| `include/io/` | Leitura/validação do JSONL, `Request`/`Result` (`Operation`) e escrita das respostas |
 | `arch/storage` | Fachada do engine: `put`, `get`, `remove`, `initialize`, `close` |
 | `arch/memory` | Cache LRU de páginas/dicionários e resolução dicionário → mapping → página |
 | `arch/files` | I/O POSIX, arquivos esparsos, validação de cabeçalhos e liberação de regiões |
 | `arch/identifier` | Alocação, reutilização e persistência dos ids de página |
 | `meta/pagination` | Página de 8 KiB, slots ordenados, split, remoção e compactação |
 | `meta/indexing` | Dicionário de mappings e partição do espaço de chaves |
-| `arch/verify` | Verificação estrutural direta de `pages.db`, `indexes.db` e `identifiers.db`, sem usar o cache |
-| `error/`, `utils/` | Códigos de erro, diagnósticos e utilitários de leitura/escrita binária |
+| `error/integrity` | Verificação estrutural direta de `pages.db`, `indexes.db` e `identifiers.db`, sem usar o cache |
+| `error/`, `utils/` | Códigos/tabela de erros, verificação de integridade e utilitários de leitura/escrita binária |
+
+`Operation` contém apenas as estruturas `Request` e `Result`; a execução e a tradução
+de `Engine::Error` para `ok`/`not_found`/`error` ficam na `main`.
 
 ```mermaid
 flowchart TD
@@ -227,17 +246,17 @@ recuperação após crash.
   `PUT` ainda pendente no cache pode não aparecer na verificação. Além disso, se
   `identifiers.db` estiver inválido a ponto de o `IdManager` falhar na inicialização,
   o processo encerra antes de chegar ao `VERIFY`.
-- **Campo de erro divergente do contrato.** A saída usa `error`; o contrato pede
-  `message`.
 - **Valor vazio quebra o GET.** PUT `""` é aceito, mas o registro tem 8 bytes e
-  `Page::read_record` o rejeita como `INVALID_RECORD`, abortando o lote no GET.
-- **Valores grandes.** Acima de 8.166 bytes o PUT responde `LARGE_RECORD` e continua.
-  Valores em torno de 4–8 KiB podem ocupar uma página sozinhos; uma nova inserção na
-  mesma faixa pode causar `INVALID_PAGE` fatal.
+  `Page::read_record` o rejeita como `INVALID_RECORD`; o GET responde
+  `REGISTRO: Registro inválido` e o lote continua (código `1` ao final).
+- **Valores grandes.** Acima de 8.166 bytes o PUT responde
+  `REGISTRO: Registro maior que a página` e o lote continua. Valores em torno de
+  4–8 KiB podem ocupar uma página sozinhos; uma nova inserção na mesma faixa pode
+  causar `PAGINA: Página inválida`.
 - **Apenas 60 dos 64 bits da chave são indexados.** Os bits 44–47 não participam da
   decomposição: chaves como `0` e `2^44` colidem. Elas convivem na mesma página, mas
-  um split tenta criar dois mappings com o mesmo `upper_bound` e falha com
-  `INVALID_MAPPING`.
+  um split tenta criar dois mappings com o mesmo `upper_bound`; a operação responde
+  `DICIONARIO: Mapeamento inválido` e o lote continua.
 - **Chaves altas geram offsets enormes.** `key = 2^48`, por exemplo, endereça
   ~176 TB em `indexes.db`; o limite prático depende do tamanho máximo de arquivo do
   sistema de arquivos. Como o `VERIFY` percorre os arquivos sequencialmente, um

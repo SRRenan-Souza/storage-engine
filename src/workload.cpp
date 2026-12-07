@@ -99,12 +99,13 @@ Reader::parse(const nlohmann::json& value){
     else if (name == "delete"){
         request.type = Operation::Type::DELETE;
     }
-    else if (*name == "verify"){
+    else if (name == "verify"){
         request.type = Operation::Type::VERIFY;
         return request;
     }
     else{
-        return fail("Operação desconhecida: " + *name + ".");
+        // Operação desconhecida: a main responde com erro.
+        return request;
     }
     
 

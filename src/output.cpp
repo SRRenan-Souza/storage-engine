@@ -35,9 +35,9 @@ Writer::write(const Operation::Result& result){
             output["status"] = "not_found";
             break;
 
-        case Operation::Status::FAILURE:
+        case Operation::Status::ERROR:
             output["status"]  = "error";
-            output["message"] = result.error.value_or("erro desconhecido");
+            output["message"] = result.message.value_or("ERRO DESCONHECIDO");
             break;
     }
 
