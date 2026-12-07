@@ -87,10 +87,10 @@ sudo apt install build-essential nlohmann-json3-dev python3
 ./run.sh --data-dir ./data --input ./input.jsonl --output ./output.jsonl
 ```
 
-O `run.sh` cria o `--data-dir`, compila todos os `src/**/*.cpp` com
-`g++ -std=c++23 -Wall -Wextra -Wpedantic -O2 -Iinclude`, grava o binário em
-`bin/storage-engine` e o executa com os mesmos argumentos. A compilação ocorre em toda
-execução; `CXX=g++-13` permite trocar o compilador.
+O `run.sh` cria o `--data-dir`, compila `src/**/*.cpp` com
+`g++ -std=c++23 -O2 -Iinclude` quando o binário `bin/storage-engine` não existe ou
+está desatualizado, grava o binário em `bin/storage-engine` e o executa com os mesmos
+argumentos. `CXX=g++-13` permite trocar o compilador.
 
 | Argumento | Observação |
 | --- | --- |
@@ -113,8 +113,8 @@ Exemplo com o workload versionado (use um diretório de dados novo):
 
 ```bash
 rm -rf ./data/demo
-./run.sh --data-dir ./data/demo --input data/input/workload.jsonl --output /tmp/workload.out.jsonl
-diff /tmp/workload.out.jsonl data/output/results.jsonl
+./run.sh --data-dir ./data/demo --input data/input/mixed.jsonl --output /tmp/mixed.out.jsonl
+diff /tmp/mixed.out.jsonl data/output/mixed.jsonl
 ```
 
 ### Testes do grupo
@@ -136,12 +136,43 @@ python3 tests/check_results.py tests/persistence-restart.expected.jsonl /tmp/res
 ```
 
 Há também três workloads em `data/input` com saídas em `data/output`
-(`workload.jsonl`, `split_paginas.jsonl` e `troca_buffers.jsonl`); o mesmo comando de
-comparação pode ser usado.
+(`mixed.jsonl`, `spaced.jsonl` e `splits.jsonl`); o mesmo comando de comparação pode
+ser usado.
+
+### Testes próprios do grupo
+
+Além dos testes públicos, o grupo mantém um conjunto próprio em `tests/grupo/`. Todos
+usam o mesmo formato JSONL e são comparados com `tests/check_results.py`. O script
+abaixo cria diretórios temporários, executa os casos e valida as respostas:
+
+```bash
+bash tests/run_group_tests.sh
+```
+
+| Arquivo | O que cobre |
+| --- | --- |
+| `01_sobrescrita.jsonl` | PUT/GET com valores de tamanhos diferentes (pequeno, médio e grande), DELETE, GET `not_found`, reinserção e VERIFY |
+| `02_persistencia_setup.jsonl` | Base inicial: inserções, sobrescrita, remoção e VERIFY |
+| `03_persistencia_restart.jsonl` | Reinício no MESMO `--data-dir`: confirma persistência, remoção persistida, reinserção e VERIFY |
+| `04_split.jsonl` | 120 chaves com valores de 500 bytes, forçando divisão de páginas; depois GET de todas e VERIFY |
+| `05_misto.jsonl` | Sequência mista: GET/DELETE de chave inexistente, PUT, sobrescrita, remoção, reinserção e VERIFY |
+
+Cada caso tem um `.expected.jsonl` ao lado. Para rodar manualmente um caso:
+
+```bash
+rm -rf /tmp/grupo-01
+./run.sh --data-dir /tmp/grupo-01 --input tests/grupo/01_sobrescrita.jsonl \
+         --output /tmp/grupo-01.out.jsonl
+python3 tests/check_results.py \
+    tests/grupo/01_sobrescrita.expected.jsonl /tmp/grupo-01.out.jsonl
+```
 
 **Testes:** os dois testes de persistência passam (`8/8` e `5/5` respostas
-conferidas), incluindo as linhas de `verify`. Os três workloads versionados também
-coincidem integralmente com as saídas de `data/output`. O `VERIFY` valida apenas o
+conferidas), incluindo as linhas de `verify`. Os cinco testes próprios do grupo
+(`tests/grupo/`, via `tests/run_group_tests.sh`) também passam. Os três workloads
+versionados coincidem com as saídas de `data/output`; o `spaced.jsonl` usa chaves
+altas e, em sistemas de arquivos com limite de tamanho (ex.: ext4), pode terminar em
+erro de escrita no fechamento — ver limitações. O `VERIFY` valida apenas o
 estado já gravado nos arquivos; operações ainda pendentes no cache não são
 consideradas. Arquivos com página/dicionário corrompidos ou tamanho inválido produzem
 `message` com `ARQUIVO: Arquivo corrompido` ou `ARQUIVO: Tamanho de arquivo inválido`,
