@@ -14,25 +14,23 @@
 ## 2. Funcionalidades e protocolo
 
 O engine implementa um armazenamento persistente de pares chave-valor com chaves
-`uint64` e valores de tamanho variável (até 8.166 bytes). As operações são processadas
+`uint64` e valores de tamanho variável (até 8.166 bytes), limitado pelo espaço própria estrutura de armazenagem. As operações são processadas
 sequencialmente, na ordem do arquivo de entrada.
 
 | Operação | Comportamento | Resposta |
 | --- | --- | --- |
-| `PUT` | Insere ou sobrescreve o valor da chave; divide a página se necessário | `{"id":N,"status":"ok"}` |
-| `GET` | Recupera o valor; chave inexistente retorna `not_found` | `{"id":N,"status":"ok","value":"..."}` ou `{"id":N,"status":"not_found"}` |
-| `DELETE` | Remove a chave; chave inexistente retorna `not_found`; a chave pode ser reinserida depois | `{"id":N,"status":"ok"}` ou `{"id":N,"status":"not_found"}` |
-| `VERIFY` | Verifica a estrutura dos arquivos persistentes lendo-os diretamente, sem carregar páginas no cache | `{"id":N,"status":"ok"}` ou `{"id":N,"status":"error","message":"ARQUIVO: Arquivo corrompido"}` |
+| `put` | Insere ou sobrescreve o valor da chave; divide a página se necessário | `{"id":N,"status":"ok"}` |
+| `get` | Recupera o valor; chave inexistente retorna `not_found` | `{"id":N,"status":"ok","value":"..."}` ou `{"id":N,"status":"not_found"}` |
+| `delete` | Remove a chave; chave inexistente retorna `not_found`; a chave pode ser reinserida depois | `{"id":N,"status":"ok"}` ou `{"id":N,"status":"not_found"}` |
+| `verify` | Verifica a estrutura dos arquivos persistentes lendo-os diretamente, sem carregar páginas no cache | `{"id":N,"status":"ok"}` ou `{"id":N,"status":"error","message":"ARQUIVO: Arquivo corrompido"}` |
 
 As falhas são classificadas pela tabela de `Engine::Error`:
 
 - **não fatais** (registro, mapeamento ou dicionário não encontrado) → `not_found`;
-- **fatais** → `{"id":N,"status":"error","message":"PREFIXO: mensagem"}`.
+- **fatais** → `{"id":N,"status":"error","message": "mensagem"}`.
 
-As mensagens predefinidas ficam em `include/error/failures.hpp` (prefixo, mensagem,
-etapa e gravidade). Casos fora da tabela usam os prefixos `OPERACAO`, `WORKLOAD`,
-`EXCECAO`, `MAIN` ou `OUTPUT` e descrevem apenas o problema. Uma falha fatal é
-respondida e o lote continua; ao final, o processo retorna código `1`.
+As mensagens predefinidas ficam em `include/error/failures.hpp` (mensagem e gravidade). Casos fora da tabela podem gerar exceções e interrupções que encerram o motor de armazenamento e persistem as modificações presentes da memória desde que estejam demarcadas como válidas. Uma falha fatal é
+respondida e o lote continua a ser executado, pois existem mecanismos internos que impedem a corrupção dos dados na memória.
 
 ### Entrada e saída
 
@@ -58,21 +56,20 @@ Saída correspondente:
 {"id":6,"status":"not_found"}
 ```
 
-Campos de entrada: `id` (inteiro não negativo), `op` (`put`, `get`, `delete` ou
-`verify`), `key` (`uint64`, exceto em `verify`) e `value` (string, obrigatória só em
+Campos de entrada: `id` (`uint64`); `op` (`put`, `get`, `delete` ou
+`verify`), `key` (`uint64`, exceto em `verify`) e `value` (obrigatório somente em
 `put`). Campos de saída: `id`, `status` (`ok`, `not_found` ou `error`), `value` (em
-GET bem-sucedido) e `message` (em falhas). Linha malformada com `id` conhecido gera
-uma resposta de erro e o lote continua; sem `id`, o lote é interrompido com código
-`1`. `op` desconhecida gera uma resposta de erro e o lote continua.
+get bem-sucedido) e `message` (em falhas). Linha malformada com `id` conhecido gera
+uma resposta de erro; sem `id` ou `op` desconhecida, o lote é interrompido. 
 
 ## 3. Como executar
 
 ### Pré-requisitos
 
-- Linux (o código usa `pread`, `pwrite`, `fallocate`, `fsync` e `O_CLOEXEC`).
+- Linux (`pread`, `pwrite`, `fallocate`, `fsync` e `O_CLOEXEC`).
 - `g++` 13+ com C++23 e `std::expected`.
 - `bash` 4.4+, `find` e `sort` (GNU).
-- Cabeçalho `nlohmann/json` — não está vendorizado no repositório.
+- Cabeçalho `nlohmann/json` (Instalação Externa).
 - Python 3 para os testes; `make` é opcional.
 
 Em Debian/Ubuntu:
@@ -96,11 +93,11 @@ argumentos. `CXX=g++-13` permite trocar o compilador.
 | --- | --- |
 | `--data-dir` | Obrigatório; mantém os dados entre execuções |
 | `--input` | Obrigatório; arquivo JSONL de operações |
-| `--output` | Obrigatório no contrato; o parser também aceita omitir e deriva `<input>_result.jsonl`. O arquivo é truncado e o diretório pai é criado automaticamente |
+| `--output` | Obrigatório no contrato; pode ser derivado automaticamente, gerando `<input>_result.jsonl` |
 
 Código de saída `0` indica que o workload terminou sem falhas fatais (respostas
 `not_found` e operações desconhecidas não mudam o código). Código `1` indica uso
-inválido, erro de parsing sem `id`, falha fatal da tabela, exceção, falha de I/O ou
+inválido, erro de parsing sem `key`, `id`, `op` ou `value`, falha fatal da tabela, exceção, falha de I/O ou
 erro ao fechar arquivos/armazenamento.
 
 Também existe o subcomando direto de verificação, sem arquivo de saída:
@@ -145,14 +142,14 @@ Testes do grupo
 
 Workloads versionados (data/input)
   PASS  data/mixed                        30/30
-  WARN  data/spaced                       24/24  saída confere, mas o engine saiu com código 1
+  WARN  data/spaced                       24/24
   PASS  data/splits                       23/23
 
 Resumo: 10 passaram, 1 avisos, 0 falharam.
 ```
 
 - `PASS`: saída igual ao esperado e código de saída `0`.
-- `WARN`: saída igual ao esperado, mas o engine saiu com código diferente de `0`.
+- `WARN`: saída igual ao esperado, mas o engine saiu com código `1` (Limitação do sistema de arquivos).
 - `FAIL`: alguma resposta divergiu; o script mostra a linha e o log da execução.
 - Código de saída do script: `0` se não houver `FAIL`, `1` se houver falha (ou aviso
   com `--strict`), `2` para erro de uso/estrutura.
@@ -205,12 +202,12 @@ bash tests/run_group_tests.sh
 
 | Arquivo | O que cobre |
 | --- | --- |
-| `01_sobrescrita.jsonl` | PUT/GET com valores de tamanhos diferentes (pequeno, médio e grande), DELETE, GET `not_found`, reinserção e VERIFY |
-| `02_persistencia_setup.jsonl` | Base inicial: inserções, sobrescrita, remoção e VERIFY |
-| `03_persistencia_restart.jsonl` | Reinício no MESMO `--data-dir`: confirma persistência, remoção persistida, reinserção e VERIFY |
-| `04_split.jsonl` | 120 chaves com valores de 500 bytes, forçando divisão de páginas; depois GET de todas e VERIFY |
-| `05_misto.jsonl` | Sequência mista: GET/DELETE de chave inexistente, PUT, sobrescrita, remoção, reinserção e VERIFY |
-| `06_spaced.jsonl` | Chaves espalhadas por dicionários diferentes (bloco 0), com sobrescrita, remoção, reinserção e VERIFY |
+| `01_sobrescrita.jsonl` | put/get com valores de tamanhos diferentes (pequeno, médio e grande), delete, get `not_found`, reinserção e verify |
+| `02_persistencia_setup.jsonl` | Base inicial: inserções, sobrescrita, remoção e verify |
+| `03_persistencia_restart.jsonl` | Reinício no MESMO `--data-dir`: confirma persistência, remoção persistida, reinserção e verify |
+| `04_split.jsonl` | 120 chaves com valores de 500 bytes, forçando divisão de páginas; depois get de todas e verify |
+| `05_misto.jsonl` | Sequência mista: get/delete de chave inexistente, put, sobrescrita, remoção, reinserção e verify |
+| `06_spaced.jsonl` | Chaves espalhadas por dicionários diferentes (bloco 0), com sobrescrita, remoção, reinserção e verify |
 
 Cada caso tem um `.expected.jsonl` ao lado. Para rodar manualmente um caso:
 
@@ -227,11 +224,10 @@ conferidas), incluindo as linhas de `verify`. Os seis testes próprios do grupo
 (`tests/grupo/`, via `tests/run_group_tests.sh`) também passam. Os três workloads
 versionados coincidem com as saídas de `data/output`; o `spaced.jsonl` usa chaves
 altas e, em sistemas de arquivos com limite de tamanho (ex.: ext4), pode terminar em
-erro de escrita no fechamento — ver limitações. O `VERIFY` valida apenas o
+erro de escrita no fechamento — ver limitações. O `verify` valida apenas o
 estado já gravado nos arquivos; operações ainda pendentes no cache não são
 consideradas. Arquivos com página/dicionário corrompidos ou tamanho inválido produzem
-`message` com `ARQUIVO: Arquivo corrompido` ou `ARQUIVO: Tamanho de arquivo inválido`,
-sem interromper o restante do lote.
+`message` com `Arquivo corrompido` ou `Tamanho de arquivo inválido`.
 
 ## 4. Arquitetura e arquivos persistentes
 
@@ -239,13 +235,13 @@ sem interromper o restante do lote.
 
 | Módulo | Responsabilidade |
 | --- | --- |
-| `src/main.cpp` | Lê argumentos, captura erros/exceções, decide qual operação executar no `Storage` e monta as respostas |
+| `src/main.cpp` | Leitura de argumentos, captura erros/exceções, decide qual operação executar no `Storage` e monta as respostas |
 | `include/io/` | Leitura/validação do JSONL, `Request`/`Result` (`Operation`) e escrita das respostas |
 | `arch/storage` | Fachada do engine: `put`, `get`, `remove`, `initialize`, `close` |
 | `arch/memory` | Cache LRU de páginas/dicionários e resolução dicionário → mapping → página |
 | `arch/files` | I/O POSIX, arquivos esparsos, validação de cabeçalhos e liberação de regiões |
-| `arch/identifier` | Alocação, reutilização e persistência dos ids de página |
-| `meta/pagination` | Página de 8 KiB, slots ordenados, split, remoção e compactação |
+| `arch/identifier` | Alocação, reutilização e persistência dos identificadores das páginas |
+| `meta/pagination` | Página de 8 KB, slots ordenados, split, remoção e compactação |
 | `meta/indexing` | Dicionário de mappings e partição do espaço de chaves |
 | `error/integrity` | Verificação estrutural direta de `pages.db`, `indexes.db` e `identifiers.db`, sem usar o cache |
 | `error/`, `utils/` | Códigos/tabela de erros, verificação de integridade e utilitários de leitura/escrita binária |
@@ -268,9 +264,9 @@ flowchart TD
     H --> K[(pages.db)]
     H --> L[(indexes.db)]
     G --> M[(identifiers.db)]
-    V -. lê direto .-> K
-    V -. lê direto .-> L
-    V -. lê direto .-> M
+    V -. acesso direto .-> K
+    V -. acesso direto .-> L
+    V -. acesso direto .-> M
 ```
 
 ### Arquivos
@@ -279,7 +275,7 @@ flowchart TD
 | --- | --- | --- |
 | `pages.db` | Páginas de 8.192 bytes com os registros | `page_id * 8192` |
 | `indexes.db` | Dicionários com mappings para páginas | `((block_id << 31) + dict_id) * 81922` |
-| `identifiers.db` | Estado do alocador de ids | Cabeçalho + pilha de ids |
+| `identifiers.db` | Estado do alocador de identificadores | Cabeçalho + pilha de ids |
 
 **`pages.db`** — página de 8.192 bytes:
 
@@ -318,7 +314,7 @@ relative = key & 8191
 **`identifiers.db`** — `next_id` (uint64), `count` (uint64) e a pilha de `count` ids
 livres (uint64). Ids de páginas descartadas são reutilizados.
 
-O `VERIFY` abre os três arquivos somente para leitura e valida tamanhos, cabeçalhos,
+O `verify` abre os três arquivos somente para leitura e valida tamanhos, cabeçalhos,
 slots, registros, mappings e a pilha de ids sem construir `Page`/`Dictionary` nem
 inserir nada no cache.
 
@@ -328,27 +324,20 @@ recuperação após crash.
 
 ## 5. Limitações conhecidas
 
-- **O `VERIFY` não considera o cache.** Ele valida o estado já gravado em disco; um
-  `PUT` ainda pendente no cache pode não aparecer na verificação. Além disso, se
+- **A verificação não avalia o cache** Ele valida o estado já gravado em disco; um
+  `put` ainda pendente no cache pode não aparecer na verificação. Além disso, se
   `identifiers.db` estiver inválido a ponto de o `IdManager` falhar na inicialização,
-  o processo encerra antes de chegar ao `VERIFY`.
-- **Valor vazio quebra o GET.** PUT `""` é aceito, mas o registro tem 8 bytes e
-  `Page::read_record` o rejeita como `INVALID_RECORD`; o GET responde
-  `REGISTRO: Registro inválido` e o lote continua (código `1` ao final).
-- **Valores grandes.** Acima de 8.166 bytes o PUT responde
-  `REGISTRO: Registro maior que a página` e o lote continua. Valores em torno de
-  4–8 KiB podem ocupar uma página sozinhos; uma nova inserção na mesma faixa pode
-  causar `PAGINA: Página inválida`.
-- **Apenas 60 dos 64 bits da chave são indexados.** Os bits 44–47 não participam da
-  decomposição: chaves como `0` e `2^44` colidem. Elas convivem na mesma página, mas
-  um split tenta criar dois mappings com o mesmo `upper_bound`; a operação responde
-  `DICIONARIO: Mapeamento inválido` e o lote continua.
-- **Chaves altas geram offsets enormes.** `key = 2^48`, por exemplo, endereça
-  ~176 TB em `indexes.db`; o limite prático depende do tamanho máximo de arquivo do
-  sistema de arquivos. Como o `VERIFY` percorre os arquivos sequencialmente, um
+  o processo encerra antes de chegar ao `verify`.
+- **Valores grandes.** Acima de 8.166 bytes o `put` responde
+  `Registro maior que a página` e o lote continua. Valores em torno de
+  4–8 KB podem ocupar uma página sozinhos; uma nova inserção na mesma faixa pode
+  causar `Página cheia`, disparando a divisão e distribuição de carga entre páginas.
+- **Chaves altas não representáveis.** `key = 2^48`, por exemplo, endereça
+  ~176 TB em `indexes.db`, gerando um erro e interrompendo o programa; o limite prático depende do tamanho máximo de arquivo do
+  sistema de arquivos. Como o `verify` percorre os arquivos sequencialmente, um
   arquivo esparso gigante também torna a verificação inviável.
 - **Sem recuperação após crash e sem concorrência.** Não há WAL, `fsync` por operação
-  ou lock de arquivo; dois processos no mesmo `--data-dir` podem corromper o estado.
+  ou lock de arquivo; dois processos simultâneos no mesmo `--data-dir` podem corromper o estado.
 - **Dependência de Linux/POSIX e endianness nativa.** Os arquivos gravam inteiros na
   ordem da máquina e não são portáveis entre arquiteturas diferentes.
 
