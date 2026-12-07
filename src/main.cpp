@@ -1,5 +1,7 @@
-#include <iostream>
 #include <fstream>
+#include <iostream>
+#include <string>
+#include <utility>
 
 #include "arch/storage.hpp"
 #include "io/operation.hpp"
@@ -28,7 +30,7 @@ int main(int argc, char* argv[]){
 
     if (!results_file){
         diagnostics.report(
-            "Não foi possível abrir o arquivo de resultados: " +
+            "MAIN: não foi possível abrir o arquivo de resultados: " +
             results_path
         );
         return 1;
@@ -46,8 +48,8 @@ int main(int argc, char* argv[]){
 
         if (!initialized){
             diagnostics.report(
-                "Erro ao inicializar armazenamento: " +
-                std::string(error_name(initialized.error()))
+                "MAIN: erro ao inicializar armazenamento: " +
+                Engine::error_message(initialized.error())
             );
             return 1;
         }
@@ -56,6 +58,43 @@ int main(int argc, char* argv[]){
         // Processamento do workload.
         bool fatal_error = false;
 
+        // Traduz Engine::Error para o estado da resposta.
+        auto translate = [&](uint64_t id, Engine::Error error){
+            if (Engine::is_fatal(error)){
+                fatal_error = true;
+
+                return Operation::Result{
+                    id,
+                    Operation::Status::ERROR,
+                    std::nullopt,
+                    Engine::error_message(error)
+                };
+            }
+
+            return Operation::Result{
+                id,
+                Operation::Status::NOT_FOUND,
+                std::nullopt,
+                std::nullopt
+            };
+        };
+
+        // Escrita de uma resposta; interrompe o lote se o arquivo falhar.
+        auto write = [&](const Operation::Result& result){
+            auto written = output.write(result);
+
+            if (!written){
+                diagnostics.report(
+                    "OUTPUT: " + written.error().message
+                );
+
+                fatal_error = true;
+                return false;
+            }
+
+            return true;
+        };
+
         while (true){
             auto next = workload.next();
 
@@ -63,13 +102,33 @@ int main(int argc, char* argv[]){
                 const auto& error = next.error();
 
                 diagnostics.report(
-                    "Erro no workload, linha " +
+                    "WORKLOAD: linha " +
                     std::to_string(error.line) + ": " +
-                    error.message
+                    (error.message.empty()
+                        ? std::string("erro de leitura")
+                        : error.message)
                 );
 
                 fatal_error = true;
-                break;
+
+                // Sem id não há como produzir a resposta da operação.
+                if (!error.id)
+                    break;
+
+                Operation::Result result{
+                    *error.id,
+                    Operation::Status::ERROR,
+                    std::nullopt,
+                    "WORKLOAD: " +
+                    (error.message.empty()
+                        ? std::string("erro de leitura")
+                        : error.message)
+                };
+
+                if (!write(result))
+                    break;
+
+                continue;
             }
 
             // Fim do arquivo.
@@ -79,77 +138,94 @@ int main(int argc, char* argv[]){
             // Requisição de operação.
             Operation::Request request = std::move(*next.value());
 
-            // Resultado comum para todas as operações.
-            std::expected<void, Engine::Error> result;
-            std::optional<std::string> value;
+            Operation::Result result{
+                request.id,
+                Operation::Status::SUCCESS,
+                std::nullopt,
+                std::nullopt
+            };
 
-            // Execução das operações.
-            switch (request.type){
+            try{
+                // A main decide qual operação executar no Storage.
+                switch (request.type){
 
-                // Inserção de registro.
-                case Operation::Type::PUT:
-                    result = storage.put(
-                        *request.key,
-                        *request.value
-                    );
-                    break;
+                    case Operation::Type::PUT:{
+                        auto stored = storage.put(
+                            *request.key,
+                            *request.value
+                        );
 
-                // Recuperação de registro.
-                case Operation::Type::GET:{
-                    auto read = storage.get(*request.key);
+                        if (!stored)
+                            result = translate(request.id, stored.error());
 
-                    if (read)
-                        value = std::move(read->value);
-                    else
-                        result = std::unexpected(read.error());
-                    break;
+                        break;
+                    }
+
+                    case Operation::Type::GET:{
+                        auto read = storage.get(*request.key);
+
+                        if (read)
+                            result.value = std::move(read->value);
+                        else
+                            result = translate(request.id, read.error());
+
+                        break;
+                    }
+
+                    case Operation::Type::DELETE:{
+                        auto removed = storage.remove(*request.key);
+
+                        if (!removed)
+                            result = translate(request.id, removed.error());
+
+                        break;
+                    }
+
+                    case Operation::Type::VERIFY:{
+                        auto verified = storage.verify();
+
+                        if (!verified)
+                            result = translate(request.id, verified.error());
+
+                        break;
+                    }
+
+                    case Operation::Type::INVALID:
+                        result.status  = Operation::Status::ERROR;
+                        result.message =
+                            "OPERACAO: Operação desconhecida: " +
+                            request.name;
+                        break;
                 }
-
-                // Exclusão de registro.
-                case Operation::Type::DELETE:
-                    result = storage.remove(*request.key);
-                    break;
-
-                case Operation::Type::VERIFY:
-                    result = storage.verify();
-                    break;
-
-                // Operação inválida.
-                case Operation::Type::INVALID:
-                    // Operação desconhecida.
-                    // Não executa nenhuma chamada ao Storage.
-                    break;
             }
+            catch (const std::exception& exception){
+                const std::string detail =
+                    exception.what()[0] == '\0'
+                        ? "erro desconhecido"
+                        : exception.what();
 
-            // Avaliação dos resultados.
-            auto processed = Operation::execute(
-                request,
-                std::move(result),
-                std::move(value)
-            );
+                result = Operation::Result{
+                    request.id,
+                    Operation::Status::ERROR,
+                    std::nullopt,
+                    "EXCECAO: " + detail
+                };
 
-            if (!processed){
-                diagnostics.report(
-                    "Falha fatal na operação " +
-                    request.name + ": " +
-                    processed.error().message
-                );
                 fatal_error = true;
-                break;
             }
+            catch (...){
+                result = Operation::Result{
+                    request.id,
+                    Operation::Status::ERROR,
+                    std::nullopt,
+                    "EXCECAO: erro desconhecido"
+                };
 
-            // Escrita do resultado.
-            auto written = output.write(*processed);
-
-            if (!written){
-                diagnostics.report(
-                    "Erro ao escrever resultado da operação " +
-                    std::to_string(request.id) + ": " +
-                    written.error().message
-                );
                 fatal_error = true;
-                break;
             }
+
+            if (!write(result))
+                break;
         }
 
         // Encerramento do armazenamento.
@@ -157,8 +233,8 @@ int main(int argc, char* argv[]){
 
         if (!closed){
             diagnostics.report(
-                "Erro ao fechar armazenamento: " +
-                std::string(error_name(closed.error()))
+                "MAIN: erro ao fechar armazenamento: " +
+                Engine::error_message(closed.error())
             );
             fatal_error = true;
         }
@@ -168,15 +244,25 @@ int main(int argc, char* argv[]){
 
         if (!results_file){
             diagnostics.report(
-                "Erro ao fechar o arquivo de resultados."
+                "OUTPUT: erro ao fechar o arquivo de resultados."
             );
             fatal_error = true;
         }
+
         return fatal_error ? 1 : 0;
     }
-    
+
     catch (const std::exception& error){
-        diagnostics.report_exception(error);
+        const std::string detail =
+            error.what()[0] == '\0'
+                ? "erro desconhecido"
+                : error.what();
+
+        diagnostics.report("MAIN: " + detail);
+        return 1;
+    }
+    catch (...){
+        diagnostics.report("MAIN: exceção desconhecida");
         return 1;
     }
 }

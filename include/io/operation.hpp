@@ -2,24 +2,19 @@
 #pragma once
 
 #include <cstdint>
-#include <expected>
 #include <optional>
 #include <string>
-
-#include "error/failures.hpp"
-
 
 
 /*
  * Operações (Operation)
- * Entidade responsável pela execução das operações solicitadas ao
- * motor de armazenamento.
+ * Estruturas de transporte entre o workload, a main e a saída.
  *
- * - Implementa as interfaces fundamentais de manipulação dos registros,
- *   incluindo inserção, atualização, remoção, busca e varredura.
+ * - Request: requisição lida do arquivo de entrada.
+ * - Result: resposta que será gravada no arquivo de saída.
  *
- * - Centraliza as regras de execução e validação das operações,
- *   abstraindo os detalhes internos de gerenciamento de memória e disco.
+ * A decisão de qual operação executar e a tradução de Engine::Error
+ * para Status/message ficam na main.
  *
  */
 namespace Operation{
@@ -37,7 +32,7 @@ enum class Type{
 enum class Status{
     SUCCESS,
     NOT_FOUND,
-    FAILURE
+    ERROR
 };
 
 // Requisições de execução.
@@ -58,21 +53,7 @@ struct Result{
     Status status;
 
     std::optional<std::string> value;
-    std::optional<std::string> error;
+    std::optional<std::string> message;
 };
-
-// Registro de falhas.
-struct Failure{
-    std::optional<Engine::Error> error;
-    std::string message;
-};
-
-// Interface de execução uniforme.
-std::expected<Result, Failure>
-execute(
-    const Request& request,
-    std::expected<void, Engine::Error> result,
-    std::optional<std::string> value = std::nullopt
-);
 
 }

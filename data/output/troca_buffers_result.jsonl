@@ -30,7 +30,7 @@
 {"id":30,"status":"ok"}
 {"id":31,"status":"ok"}
 {"id":32,"status":"ok"}
-{"error":"UNKNOWN_OPERATION: delele","id":33,"status":"error"}
+{"id":33,"message":"OPERACAO: Operação desconhecida: delele","status":"error"}
 {"id":34,"status":"ok"}
 {"id":35,"status":"ok"}
 {"id":36,"status":"ok"}
@@ -46,7 +46,7 @@
 {"id":46,"status":"ok"}
 {"id":47,"status":"ok"}
 {"id":48,"status":"ok"}
-{"error":"UNKNOWN_OPERATION: delele","id":49,"status":"error"}
+{"id":49,"message":"OPERACAO: Operação desconhecida: delele","status":"error"}
 {"id":50,"status":"ok"}
 {"id":51,"status":"ok"}
 {"id":52,"status":"ok"}
@@ -61,7 +61,7 @@
 {"id":61,"status":"ok"}
 {"id":62,"status":"ok"}
 {"id":63,"status":"ok"}
-{"error":"UNKNOWN_OPERATION: delele","id":64,"status":"error"}
+{"id":64,"message":"OPERACAO: Operação desconhecida: delele","status":"error"}
 {"id":65,"status":"ok"}
 {"id":66,"status":"ok"}
 {"id":67,"status":"ok"}

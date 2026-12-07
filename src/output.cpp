@@ -31,10 +31,10 @@ Writer::write(const Operation::Result& result){
             output["status"] = "not_found";
             break;
 
-        case Operation::Status::FAILURE:
+        case Operation::Status::ERROR:
             output["status"] = "error";
-            output["error"] =
-                result.error.value_or("unknown_error");
+            output["message"] =
+                result.message.value_or("ERRO DESCONHECIDO");
             break;
     }
 
