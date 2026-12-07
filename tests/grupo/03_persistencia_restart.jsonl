@@ -1,0 +1,8 @@
+{"id": 11, "op": "get", "key": 100}
+{"id": 12, "op": "get", "key": 200}
+{"id": 13, "op": "get", "key": 300}
+{"id": 14, "op": "put", "key": 200, "value": "duzentos-reinserido"}
+{"id": 15, "op": "get", "key": 200}
+{"id": 16, "op": "delete", "key": 300}
+{"id": 17, "op": "get", "key": 300}
+{"id": 18, "op": "verify"}

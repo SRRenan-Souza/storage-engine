@@ -1,0 +1,9 @@
+{"id": 1, "op": "put", "key": 100, "value": "versao-1"}
+{"id": 2, "op": "get", "key": 100}
+{"id": 3, "op": "put", "key": 100, "value": "versao-2-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"}
+{"id": 4, "op": "get", "key": 100}
+{"id": 5, "op": "put", "key": 200, "value": "duzentos"}
+{"id": 6, "op": "put", "key": 300, "value": "trezentos"}
+{"id": 7, "op": "delete", "key": 200}
+{"id": 8, "op": "get", "key": 200}
+{"id": 9, "op": "verify"}

@@ -1,0 +1,11 @@
+{"id": 1, "op": "put", "key": 1, "value": "a"}
+{"id": 2, "op": "get", "key": 1}
+{"id": 3, "op": "put", "key": 1, "value": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+{"id": 4, "op": "get", "key": 1}
+{"id": 5, "op": "put", "key": 1, "value": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"}
+{"id": 6, "op": "get", "key": 1}
+{"id": 7, "op": "delete", "key": 1}
+{"id": 8, "op": "get", "key": 1}
+{"id": 9, "op": "put", "key": 1, "value": "reinserido"}
+{"id": 10, "op": "get", "key": 1}
+{"id": 11, "op": "verify"}

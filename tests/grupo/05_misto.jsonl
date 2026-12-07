@@ -1,0 +1,14 @@
+{"id": 1, "op": "get", "key": 999}
+{"id": 2, "op": "delete", "key": 999}
+{"id": 3, "op": "put", "key": 7, "value": "sete"}
+{"id": 4, "op": "put", "key": 8, "value": "oitooitooitooitooitooitooitooitooitooitooitooitooitooitooitooitooitooitooitooito"}
+{"id": 5, "op": "get", "key": 7}
+{"id": 6, "op": "get", "key": 8}
+{"id": 7, "op": "delete", "key": 7}
+{"id": 8, "op": "get", "key": 7}
+{"id": 9, "op": "delete", "key": 7}
+{"id": 10, "op": "put", "key": 7, "value": "sete-de-novo"}
+{"id": 11, "op": "get", "key": 7}
+{"id": 12, "op": "put", "key": 8, "value": "oito-atualizado"}
+{"id": 13, "op": "get", "key": 8}
+{"id": 14, "op": "verify"}
